@@ -23,6 +23,7 @@ npm run build && npm start   # production
 | `PERMITSTACK_API_KEY` | yes | PermitStack key (`X-API-Key`). Server-only — never prefix with `NEXT_PUBLIC_`. |
 | `PERMITSTACK_BASE_URL` | no | Defaults to `https://api.permit-stack.com`. |
 | `POLK_ACCELA_ENABLED` | no | Set to `false` to skip the Polk County Accela portal. |
+| `POLK_ACCELA_EXPORT_ENABLED` | no | Set to `false` to skip the saved Polk County Accela exports (`data/accela/`). |
 | `POLK_PA_ENABLED` | no | Set to `false` to skip the Polk County Property Appraiser file. |
 | `DAVENPORT_IWORQ_ENABLED` | no | Set to `false` to skip the City of Davenport iWorQ harvest and portal. |
 | `DAVENPORT_CAPTCHA_API_KEY` | no | Solver key for Davenport addresses that are not in the harvest cache. Server-only. Not required once the address is cached. |
@@ -145,6 +146,29 @@ python3 scripts/build-pa-permits.py /path/to/ftp_permit.zip   # writes data/pa/*
 `data/pa/` is gitignored (regenerated daily), so it must be present locally when deploying
 (it is bundled via `outputFileTracingIncludes` in `next.config.ts`). If it's missing, that source
 simply returns nothing. Disable with `POLK_PA_ENABLED=false`.
+
+## Saved Polk County Accela exports
+
+Accela Citizen Access (https://aca-prod.accela.com/POLKCO) lets you download a search as CSV
+(Record Number, Record Type, Address, Status, Date, Project Name, Description, Expiration Date,
+Short Notes). `src/lib/providers/polk-accela-export-provider.ts` searches those saved records by
+address with the same parser and matching rules as the other sources (`parseAddressQuery`,
+`permitAddressMatches`, compass and street-type equivalence, city rules). Rows carry the same
+"Polk County Accela" label as the live portal search and run after it, so a record both return
+shows once (the live row keeps its detail link and contractor). When the portal is slow or down,
+the saved rows still show. Saved rows link to the portal's record lookup by number.
+
+Rebuild after adding exports (any mix of quoted/trailing-comma and plain files):
+
+```bash
+npx tsx scripts/build-accela-permits.ts /path/to/export-folder \
+  --normalized combined.csv --summary summary.json   # writes data/accela/*.json.gz (~6.5 MB)
+```
+
+Rows are deduped by Record Number (most informative copy wins). Rows with no address (some
+exports put it in Description) stay in the normalized file but are not searchable by address.
+`data/accela/` is gitignored like `data/pa/` and bundled via `outputFileTracingIncludes`, so it
+must be present locally when deploying. Disable with `POLK_ACCELA_EXPORT_ENABLED=false`.
 
 ## City of Davenport iWorQ
 

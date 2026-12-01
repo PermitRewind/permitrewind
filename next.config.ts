@@ -1,10 +1,10 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  // Bundle the Property Appraiser permit shards with the server functions that read them.
+  // Bundle the Property Appraiser and saved Accela export shards with the server functions that read them.
   outputFileTracingIncludes: {
-    "/search": ["./data/pa/**/*", "./data/davenport-harvest.json"],
-    "/api/search": ["./data/pa/**/*", "./data/davenport-harvest.json"],
+    "/search": ["./data/pa/**/*", "./data/accela/**/*", "./data/davenport-harvest.json"],
+    "/api/search": ["./data/pa/**/*", "./data/accela/**/*", "./data/davenport-harvest.json"],
   },
 };
 
