@@ -1,4 +1,4 @@
-import { signAddressSelection } from "./address-selection";
+import { requireAddressSelectionSecret, signAddressSelection } from "./address-selection";
 import { parseAddressQuery, queryWithoutIncompleteStreetType, splitStreetUnit, streetLineWithoutLocality } from "./address";
 import { ADDRESS_SUGGEST_LIMIT, ADDRESS_SUGGEST_MIN_CHARS, STREET_TYPE_FALLBACK_CAP, STREET_TYPE_FALLBACKS, addressQueryVariants, canonicalAddressCase, citiesNear, compassFull, expandAddress, foldAddressCase, intendedCity, isSubstantialStreetToken, sameAddressCase, streetNameForms, streetTokenRank } from "./address-normalize";
 import { isPolkCity } from "./jurisdictions";
@@ -354,6 +354,8 @@ export async function suggestFloridaAddresses(
   // "Circle SE" and "Circle Southeast" are one lookup, so they share a cache entry.
   const key = expandAddress(query).replace(/\s+/g, " ");
   if (query.length < ADDRESS_SUGGEST_MIN_CHARS) return empty(query, "empty");
+  // Minting a token needs the dedicated secret. Fail before calling Nominatim.
+  requireAddressSelectionSecret();
   const cached = state.cache.get(key);
   if (cached) return { ...cached, query };
 

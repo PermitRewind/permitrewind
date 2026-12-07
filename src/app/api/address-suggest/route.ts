@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { ADDRESS_SELECTION_UNAVAILABLE, AddressSelectionConfigError } from "@/lib/address-selection";
 import { suggestFloridaAddresses } from "@/lib/address-suggest";
 
 /**
@@ -20,14 +21,25 @@ import { suggestFloridaAddresses } from "@/lib/address-suggest";
  *   "status": "ok" | "empty" | "throttled" | "unavailable"
  * }
  *
- * No PermitStack key or other secret is read or returned. Suggestions come from
- * OpenStreetMap Nominatim, paced to one upstream request per second. A street
- * with a ZIP and no locality takes that ZIP's preferred mailing city.
+ * The PermitStack key is not read or returned. Each suggestion token is signed
+ * with ADDRESS_SELECTION_SECRET. Suggestions come from OpenStreetMap Nominatim,
+ * paced to one upstream request per second. A street with a ZIP and no locality
+ * takes that ZIP's preferred mailing city.
  */
 export async function GET(req: NextRequest) {
   const q = req.nextUrl.searchParams.get("q") ?? "";
-  const body = await suggestFloridaAddresses(q, { signal: req.signal });
-  return NextResponse.json(body, {
-    headers: { "Cache-Control": "private, max-age=30" },
-  });
+  try {
+    const body = await suggestFloridaAddresses(q, { signal: req.signal });
+    return NextResponse.json(body, {
+      headers: { "Cache-Control": "private, max-age=30" },
+    });
+  } catch (e) {
+    if (e instanceof AddressSelectionConfigError) {
+      return NextResponse.json(
+        { query: q, suggestions: [], attribution: "© OpenStreetMap contributors", status: "unavailable", error: ADDRESS_SELECTION_UNAVAILABLE },
+        { status: e.status, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+    throw e;
+  }
 }
