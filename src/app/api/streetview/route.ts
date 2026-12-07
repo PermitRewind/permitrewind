@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { readAddressSelection } from "@/lib/address-selection";
+import { ADDRESS_SELECTION_UNAVAILABLE, AddressSelectionConfigError, readAddressSelection } from "@/lib/address-selection";
 import { clientIp, STREETVIEW_RATE_LIMIT, takeRateLimit } from "@/lib/rate-limit";
 import { loadStreetView, STREET_VIEW_UNAVAILABLE, streetViewRequestAllowed } from "@/lib/streetview";
 
@@ -37,7 +37,18 @@ export async function GET(req: NextRequest) {
   const address = req.nextUrl.searchParams.get("address") ?? "";
   const lat = numberParam(req.nextUrl.searchParams.get("lat"));
   const lng = numberParam(req.nextUrl.searchParams.get("lng"));
-  const selection = readAddressSelection(req.nextUrl.searchParams.get("sel"));
+  let selection;
+  try {
+    selection = readAddressSelection(req.nextUrl.searchParams.get("sel"));
+  } catch (e) {
+    if (e instanceof AddressSelectionConfigError) {
+      return NextResponse.json(
+        { status: "unavailable", message: ADDRESS_SELECTION_UNAVAILABLE, reason: "misconfigured" },
+        { status: e.status, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+    throw e;
+  }
   if (!selection || !streetViewRequestAllowed(selection, address, lat, lng)) {
     return NextResponse.json(
       { status: "unavailable", message: STREET_VIEW_UNAVAILABLE, reason: "unauthorized" },

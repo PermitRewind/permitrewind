@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { evaluateAddressSubmission } from "@/lib/address-selection";
+import { ADDRESS_SELECTION_UNAVAILABLE, AddressSelectionConfigError, evaluateAddressSubmission } from "@/lib/address-selection";
 import { getProvider } from "@/lib/providers";
 import { clientIp, SEARCH_RATE_LIMIT, takeRateLimit } from "@/lib/rate-limit";
 import { ProviderError, SearchMode } from "@/lib/types";
@@ -18,11 +18,18 @@ export async function GET(req: NextRequest) {
   if (q.length < 2) return NextResponse.json({ error: "q must be at least 2 characters" }, { status: 400 });
   const mode = (["address", "parcel", "permit"].includes(s.get("mode") ?? "") ? s.get("mode") : "address") as SearchMode;
   if (mode === "address") {
-    const gate = evaluateAddressSubmission(q, s.get("sel"));
-    if (!gate.ok) return NextResponse.json({ error: gate.message }, { status: 422 });
-    // The signed line keeps the compass point and street type when the typed
-    // line abbreviated them or left one off. Permit matching uses that line.
-    q = gate.selection.street;
+    try {
+      const gate = evaluateAddressSubmission(q, s.get("sel"));
+      if (!gate.ok) return NextResponse.json({ error: gate.message }, { status: 422 });
+      // The signed line keeps the compass point and street type when the typed
+      // line abbreviated them or left one off. Permit matching uses that line.
+      q = gate.selection.street;
+    } catch (e) {
+      if (e instanceof AddressSelectionConfigError) {
+        return NextResponse.json({ error: ADDRESS_SELECTION_UNAVAILABLE }, { status: e.status });
+      }
+      throw e;
+    }
   }
   try {
     const result = await getProvider().search({

@@ -6,6 +6,22 @@ import { sameAddressCase } from "./address-normalize";
 export const ADDRESS_SELECTION_MESSAGE =
   "Check the spelling or try a nearby cross street, then choose an address from the list.";
 
+/** Shown when production cannot sign because ADDRESS_SELECTION_SECRET is missing. */
+export const ADDRESS_SELECTION_UNAVAILABLE =
+  "Address search is temporarily unavailable. Please try again later.";
+
+/** Local and test signing key. Never used when NODE_ENV is production or VERCEL_ENV is production or preview. */
+const DEV_ADDRESS_SELECTION_SECRET = "permitrewind-dev-selection";
+
+export class AddressSelectionConfigError extends Error {
+  readonly status = 503 as const;
+
+  constructor() {
+    super("ADDRESS_SELECTION_SECRET is not set. Refusing to sign or verify address selections with any other key.");
+    this.name = "AddressSelectionConfigError";
+  }
+}
+
 /** Shared results links stay valid for 30 days so a saved report can be reopened. */
 export const ADDRESS_SELECTION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -25,8 +41,29 @@ export interface AddressSelection {
   exp: number;
 }
 
+function deployedWithoutDevFallback(): boolean {
+  if (process.env.NODE_ENV === "production") return true;
+  const vercel = process.env.VERCEL_ENV;
+  return vercel === "production" || vercel === "preview";
+}
+
+/** Dedicated signing key only. PermitStack's API key is not a fallback. */
 function secret(): string {
-  return process.env.ADDRESS_SELECTION_SECRET || process.env.PERMITSTACK_API_KEY || "permitrewind-dev-selection";
+  const dedicated = process.env.ADDRESS_SELECTION_SECRET?.trim();
+  if (dedicated) return dedicated;
+  if (deployedWithoutDevFallback()) {
+    console.error(
+      "ADDRESS_SELECTION_SECRET is not set. Address selection tokens cannot be signed or verified. " +
+      "Set ADDRESS_SELECTION_SECRET for this deployment. PERMITSTACK_API_KEY is not used for signing.",
+    );
+    throw new AddressSelectionConfigError();
+  }
+  return DEV_ADDRESS_SELECTION_SECRET;
+}
+
+/** Throws AddressSelectionConfigError when a deployed environment has no dedicated secret. */
+export function requireAddressSelectionSecret(): void {
+  secret();
 }
 
 function signBody(body: string): string {
@@ -68,6 +105,9 @@ export function signAddressSelection(
 }
 
 export function readAddressSelection(token: string | null | undefined, now = Date.now()): AddressSelection | null {
+  // Resolve the key even when no token was sent, so a missing production secret
+  // is a server error rather than a visitor-facing "choose an address" rejection.
+  secret();
   if (!token) return null;
   const [body, sig] = token.split(".");
   if (!body || !sig) return null;

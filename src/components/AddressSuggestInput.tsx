@@ -31,16 +31,26 @@ export default function AddressSuggestInput({
   const [payload, setPayload] = useState<AddressSuggestResponse | null>(null);
   const [edited, setEdited] = useState(suggestOnMount && value.trim().length >= ADDRESS_SUGGEST_MIN_CHARS);
   const abortRef = useRef<AbortController | null>(null);
-  const suggestions = payload?.suggestions ?? [];
-  const showList = open && edited && value.trim().length >= ADDRESS_SUGGEST_MIN_CHARS;
-
-  useEffect(() => {
-    if (!edited || value.trim().length < ADDRESS_SUGGEST_MIN_CHARS) {
+  const trimmed = value.trim();
+  const queryReady = edited && trimmed.length >= ADDRESS_SUGGEST_MIN_CHARS;
+  // Drop a previous lookup when the box is too short to search. Doing this
+  // while rendering, instead of in the effect, keeps the list in sync without
+  // a cascading setState.
+  const requestKey = queryReady ? trimmed : "";
+  const [trackedKey, setTrackedKey] = useState(requestKey);
+  if (trackedKey !== requestKey) {
+    setTrackedKey(requestKey);
+    if (!queryReady) {
       setPayload(null);
       setLoading(false);
       setActive(-1);
-      return;
     }
+  }
+  const suggestions = queryReady ? (payload?.suggestions ?? []) : [];
+  const showList = open && queryReady;
+
+  useEffect(() => {
+    if (!queryReady) return;
     const handle = setTimeout(() => {
       abortRef.current?.abort();
       const controller = new AbortController();
@@ -68,7 +78,7 @@ export default function AddressSuggestInput({
       clearTimeout(handle);
       abortRef.current?.abort();
     };
-  }, [value, edited]);
+  }, [value, queryReady]);
 
   function choose(suggestion: AddressSuggestion) {
     if (!suggestion.token) return;

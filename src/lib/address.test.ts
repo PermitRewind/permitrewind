@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { NextRequest } from "next/server";
 import { GET } from "../app/api/address-suggest/route";
 import { GET as searchGET } from "../app/api/search/route";
+import { GET as streetViewGET } from "../app/api/streetview/route";
 import { addressStreetForms, cityPreference, filterPermitsByUnit, hardCity, parseAddressQuery, permitAddressMatches, permitAddressQueries, selectPermitStackQueries, selectPermitsByCity, shownPermitCity, suffixEquivalents, toPermitStackAddress } from "./address";
 import { addedStreetTypeKind, isAddressSearchEnabled, mergeAddressSuggestResponse, reduceComboboxKey } from "./address-combobox";
 import { abbreviateAddress, ADDRESS_SUGGEST_DEBOUNCE_MS, ADDRESS_SUGGEST_LIMIT, ADDRESS_SUGGEST_MIN_CHARS, STREET_TYPE_FALLBACK_CAP, addressQueryVariants, canonicalAddressCase, correctFuzzyCity, expandAddress, highlightAddressLabel, intendedCity, sameAddressCase, stemStreetTokens, stemTrailingS, streetNameForms, streetNamesMatch } from "./address-normalize";
 import { CITY_SUGGESTIONS } from "./jurisdictions";
-import { ADDRESS_SELECTION_TTL_MS, evaluateAddressSubmission, readAddressSelection, signAddressSelection } from "./address-selection";
+import { ADDRESS_SELECTION_TTL_MS, ADDRESS_SELECTION_UNAVAILABLE, AddressSelectionConfigError, evaluateAddressSubmission, readAddressSelection, signAddressSelection } from "./address-selection";
 import { FLORIDA_VIEWBOX, nominatimQueryPlan, rankAddressSuggestions, resetAddressSuggestState, suggestFloridaAddresses, suggestionFromNominatim, suggestionQueryPlan } from "./address-suggest";
 import { permitLocationLines, resultsDisplayCity, resultsPlaceLabel } from "./format";
 import { parseAddress } from "./providers/polk-accela";
@@ -483,6 +485,82 @@ test("pasted address is rejected before PermitStack and a signed selection is ac
     assert.ok(hosts.includes("api.permit-stack.com"));
   } finally {
     globalThis.fetch = original;
+  }
+});
+
+test("address selection signs only with ADDRESS_SELECTION_SECRET", { concurrency: false }, async () => {
+  assert.doesNotMatch(readFileSync("src/lib/address-selection.ts", "utf8"), /process\.env\.PERMITSTACK_API_KEY/);
+  assert.match(readFileSync(".env.example", "utf8"), /^ADDRESS_SELECTION_SECRET=$/m);
+
+  const env = process.env as Record<string, string | undefined>;
+  const prevNode = env.NODE_ENV;
+  const prevVercel = env.VERCEL_ENV;
+  const prevSecret = env.ADDRESS_SELECTION_SECRET;
+  const prevKey = env.PERMITSTACK_API_KEY;
+  const restore = () => {
+    if (prevNode === undefined) delete env.NODE_ENV;
+    else env.NODE_ENV = prevNode;
+    if (prevVercel === undefined) delete env.VERCEL_ENV;
+    else env.VERCEL_ENV = prevVercel;
+    if (prevSecret === undefined) delete env.ADDRESS_SELECTION_SECRET;
+    else env.ADDRESS_SELECTION_SECRET = prevSecret;
+    if (prevKey === undefined) delete env.PERMITSTACK_API_KEY;
+    else env.PERMITSTACK_API_KEY = prevKey;
+  };
+
+  const originalFetch = globalThis.fetch;
+  try {
+    delete env.VERCEL_ENV;
+    env.NODE_ENV = "test";
+    delete env.ADDRESS_SELECTION_SECRET;
+    env.PERMITSTACK_API_KEY = "api-key-not-for-signing";
+    const devToken = signAddressSelection(sample);
+    assert.equal(readAddressSelection(devToken)?.street, sample.street);
+    const devBody = devToken.split(".")[0] ?? "";
+    assert.notEqual(devToken.split(".")[1], createHmac("sha256", "api-key-not-for-signing").update(devBody).digest("base64url"));
+
+    env.NODE_ENV = "production";
+    env.ADDRESS_SELECTION_SECRET = "dedicated-secret";
+    const token = signAddressSelection(sample);
+    const [body, sig] = token.split(".");
+    assert.equal(sig, createHmac("sha256", "dedicated-secret").update(body).digest("base64url"));
+    const apiSig = createHmac("sha256", "api-key-not-for-signing").update(body).digest("base64url");
+    assert.notEqual(sig, apiSig);
+    assert.equal(readAddressSelection(`${body}.${apiSig}`), null);
+    assert.equal(readAddressSelection(token)?.street, sample.street);
+
+    delete env.ADDRESS_SELECTION_SECRET;
+    assert.throws(() => signAddressSelection(sample), AddressSelectionConfigError);
+    assert.throws(() => evaluateAddressSubmission(sample.street, null), AddressSelectionConfigError);
+
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      throw new Error("upstream should not be called");
+    }) as typeof fetch;
+    const missing = await searchGET(new NextRequest(`http://localhost/api/search?mode=address&q=${encodeURIComponent(sample.street)}`));
+    assert.equal(missing.status, 503);
+    assert.equal((await missing.json()).error, ADDRESS_SELECTION_UNAVAILABLE);
+    const presented = await searchGET(new NextRequest(`http://localhost/api/search?mode=address&q=${encodeURIComponent(sample.street)}&sel=${encodeURIComponent(token)}`));
+    assert.equal(presented.status, 503);
+    const photo = await streetViewGET(new NextRequest("http://localhost/api/streetview?address=10%20Main%20Street&sel=abc.def"));
+    assert.equal(photo.status, 503);
+    assert.equal((await photo.json()).message, ADDRESS_SELECTION_UNAVAILABLE);
+    const suggest = await GET(new NextRequest("http://localhost/api/address-suggest?q=3533%20Sam%20Allen"));
+    assert.equal(suggest.status, 503);
+    assert.equal(calls, 0);
+
+    env.NODE_ENV = "development";
+    env.VERCEL_ENV = "preview";
+    assert.throws(() => signAddressSelection(sample), AddressSelectionConfigError);
+    env.VERCEL_ENV = "production";
+    assert.throws(() => readAddressSelection(null), AddressSelectionConfigError);
+
+    const parcel = await searchGET(new NextRequest("http://localhost/api/search?mode=parcel&q=24-28-15"));
+    assert.notEqual(parcel.status, 503);
+  } finally {
+    globalThis.fetch = originalFetch;
+    restore();
   }
 });
 

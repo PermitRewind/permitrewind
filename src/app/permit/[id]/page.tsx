@@ -3,7 +3,7 @@ import Link from "next/link";
 import { getProvider } from "@/lib/providers";
 import { Permit, ProviderError } from "@/lib/types";
 import { parseAddressQuery } from "@/lib/address";
-import { signAddressSelection } from "@/lib/address-selection";
+import { AddressSelectionConfigError, signAddressSelection } from "@/lib/address-selection";
 import { bestDate, fmtDate, fmtLabel, fmtMoney, sourceAttribution, statusColor } from "@/lib/format";
 import PrintButton from "@/components/PrintButton";
 
@@ -12,16 +12,22 @@ function allPermitsHref(p: Permit): string {
   const address = p.address?.trim() ?? "";
   const parsed = parseAddressQuery(address);
   if (!address || !parsed.number || !parsed.streetName) return "/";
-  const token = signAddressSelection({
-    label: address,
-    street: address,
-    city: p.city,
-    state: "FL",
-    zip: p.zip,
-    county: p.county ?? null,
-    unitType: p.unitType ?? null,
-    unitNumber: p.unitNumber ?? null,
-  });
+  let token: string;
+  try {
+    token = signAddressSelection({
+      label: address,
+      street: address,
+      city: p.city,
+      state: "FL",
+      zip: p.zip,
+      county: p.county ?? null,
+      unitType: p.unitType ?? null,
+      unitNumber: p.unitNumber ?? null,
+    });
+  } catch (e) {
+    if (e instanceof AddressSelectionConfigError) return "/";
+    throw e;
+  }
   const params = new URLSearchParams({ mode: "address", q: address, sel: token });
   if (p.city) params.set("city", p.city);
   if (p.state) params.set("state", p.state);

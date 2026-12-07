@@ -11,6 +11,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
+          # Next.js 16 requires Node.js 20.9+. 22 is the oldest runtime Vercel still offers.
           node-version: 22
           cache: npm
       - run: npm ci

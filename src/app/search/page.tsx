@@ -6,7 +6,7 @@ import StreetViewPhoto from "@/components/StreetViewPhoto";
 import { getProvider } from "@/lib/providers";
 import { CITY_SUGGESTIONS, COVERAGE_NOTE, DEFAULT_COUNTY, DEFAULT_REGION, PERMIT_CATEGORIES, PERMIT_STATUSES } from "@/lib/jurisdictions";
 import { ADDRESS_SUGGEST_MIN_CHARS } from "@/lib/address-normalize";
-import { ADDRESS_SELECTION_MESSAGE, evaluateAddressSubmission } from "@/lib/address-selection";
+import { ADDRESS_SELECTION_MESSAGE, ADDRESS_SELECTION_UNAVAILABLE, AddressSelectionConfigError, evaluateAddressSubmission } from "@/lib/address-selection";
 import { Permit, ProviderError, SearchMode, SearchQuery, SearchResult } from "@/lib/types";
 import { shownPermitCity } from "@/lib/address";
 import { datedPermitLine, finalDate, fmtDate, fmtLabel, permitLocationLines, resultsDisplayCity, resultsPlaceLabel, sourceAttribution, statusColor } from "@/lib/format";
@@ -40,10 +40,17 @@ export default async function SearchPage({ searchParams }: { searchParams: Promi
 
   let result: SearchResult | null = null;
   let error: string | null = null;
+  let signingError: string | null = null;
   let otherCount = 0;
-  const addressGate = mode === "address" && query.q.trim().length >= 2
-    ? evaluateAddressSubmission(query.q, one(sp.sel))
-    : null;
+  let addressGate: ReturnType<typeof evaluateAddressSubmission> | null = null;
+  if (mode === "address" && query.q.trim().length >= 2) {
+    try {
+      addressGate = evaluateAddressSubmission(query.q, one(sp.sel));
+    } catch (e) {
+      if (!(e instanceof AddressSelectionConfigError)) throw e;
+      signingError = ADDRESS_SELECTION_UNAVAILABLE;
+    }
+  }
   const addressBlocked = addressGate !== null && !addressGate.ok;
   const selection = addressGate?.ok ? addressGate.selection : null;
   const propertyAddress = selection
@@ -62,7 +69,7 @@ export default async function SearchPage({ searchParams }: { searchParams: Promi
         src: null,
       }))
     : null;
-  if (query.q.trim().length >= 2 && !addressBlocked) {
+  if (query.q.trim().length >= 2 && !addressBlocked && !signingError) {
     try {
       // The signed street keeps a compass point or street type the visitor
       // retyped as an abbreviation, or left off. The box still shows what they typed.
@@ -166,6 +173,8 @@ export default async function SearchPage({ searchParams }: { searchParams: Promi
 
       {!query.q.trim() ? (
         <State title="Start a search" body="Enter a street address, parcel ID, or permit number above." />
+      ) : signingError ? (
+        <State tone="error" title="Address search is unavailable" body={signingError} />
       ) : addressBlocked ? (
         <State title="Choose an address from the list" body={ADDRESS_SELECTION_MESSAGE} />
       ) : query.q.trim().length < 2 ? (
