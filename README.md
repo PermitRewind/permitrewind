@@ -4,7 +4,7 @@ Fast building-permit history lookups for **Florida**, built for home inspectors.
 PermitStack supplies statewide records. Polk County searches also merge Polk County Accela and the Polk County Property Appraiser.
 By Agner Building & Solutions (https://theagner.com).
 
-Stack: Next.js 15 (App Router) · TypeScript · Tailwind CSS v4 · PermitStack API (server-side only).
+Stack: Next.js 16 (App Router) · TypeScript · Tailwind CSS v4 · PermitStack API (server-side only).
 
 ## Setup
 
