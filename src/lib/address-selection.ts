@@ -6,7 +6,8 @@ import { sameAddressCase } from "./address-normalize";
 export const ADDRESS_SELECTION_MESSAGE =
   "Check the spelling or try a nearby cross street, then choose an address from the list.";
 
-const TTL_MS = 30 * 60 * 1000;
+/** Shared results links stay valid for 30 days so a saved report can be reopened. */
+export const ADDRESS_SELECTION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 export interface AddressSelection {
   label: string;
@@ -59,7 +60,7 @@ export function signAddressSelection(
     unitNumber: null,
     county: "Polk",
     ...input,
-    exp: input.exp ?? now + TTL_MS,
+    exp: input.exp ?? now + ADDRESS_SELECTION_TTL_MS,
   };
   applyCoordinates(payload);
   const body = Buffer.from(JSON.stringify(payload)).toString("base64url");

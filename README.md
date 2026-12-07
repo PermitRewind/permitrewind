@@ -25,9 +25,9 @@ npm run build && npm start   # production
 | `POLK_ACCELA_ENABLED` | no | Set to `false` to skip the Polk County Accela portal. |
 | `POLK_ACCELA_EXPORT_ENABLED` | no | Set to `false` to skip the saved Polk County Accela exports (`data/accela/`). |
 | `POLK_PA_ENABLED` | no | Set to `false` to skip the Polk County Property Appraiser file. |
-| `DAVENPORT_IWORQ_ENABLED` | no | Set to `false` to skip the City of Davenport iWorQ harvest and portal. |
-| `DAVENPORT_CAPTCHA_API_KEY` | no | Solver key for Davenport addresses that are not in the harvest cache. Server-only. Not required once the address is cached. |
-| `DAVENPORT_CAPTCHA_PROVIDER` | no | `2captcha` (default) or `anticaptcha`. |
+| `DAVENPORT_IWORQ_ENABLED` | no | Set to `false` to skip the saved Davenport harvest. Visitor search does not call the city portal. |
+| `DAVENPORT_CAPTCHA_API_KEY` | no | Not used during a visitor search. Left for a manual harvest only. Server-only. |
+| `DAVENPORT_CAPTCHA_PROVIDER` | no | `2captcha` (default) or `anticaptcha`. Not called from search. |
 | `GOOGLE_STREET_VIEW_API_KEY` | no | Server-only Google Street View key. Never `NEXT_PUBLIC_`. Address results show one property photo. If unset, search still runs and the photo area says "No street view available". |
 
 ## Features
@@ -70,7 +70,7 @@ When a permitting city is set, other permitting cities are left out. `605 South 
 
 Address search runs only after a suggestion is chosen. The Search button stays off until then, and editing the text clears the choice. Each suggestion includes an opaque `token`. `GET /api/search` and the results page require that token in `sel` and check that the address has a street number and street name before calling PermitStack. A pasted or bookmarked address without `sel` is not searched; the page asks the visitor to check the spelling or try a nearby cross street and pick from the list. Parcel and permit search do not use `sel`. When Nominatim includes a point, that latitude and longitude are stored on the signed `sel` token. Street View uses them only if the address itself has no imagery.
 
-Typed addresses are parsed before the PermitStack call. A normal suffix such as Dr is sent as typed, so `19156 Dove Creek Dr` is the same PermitStack query as before normalization and still returns all three Tampa rows (including roofing permit BTR-23-0567345). `3533 Sam Allen Oaks Cir Plant City` is the exception: Cir, Circle, and CR are widened to street `3533 Sam Allen Oaks` and city `Plant City`, then rows outside that suffix family (such as Blvd) are dropped. That keeps historical `SFR40294` with the modern Cir/Circle rows. A compass point before the name or after the suffix (N, S, E, W, NE, NW, SE, SW, the spelled-out word, or two words such as South East) is a quadrant, not part of the street. `141 Browning Circle Southeast` is searched as `141 Browning Cir`: without that quadrant and with it moved in front (`141 SE Browning Cir`, `141 Southeast Browning Cir`). A permit may omit the quadrant or use that same one in front or behind; a different quadrant does not match. An omitted quadrant still matches in the selected city, including when the source left the city blank. It does not match a bare street that names a different permitting city, so South Central is not East Central and is not a bare Central in another city. `North St` stays the street name North.
+Typed addresses are parsed before the PermitStack call. A normal suffix such as Dr is sent as typed, so `19156 Dove Creek Dr` is the same PermitStack query as before normalization and still returns all three Tampa rows (including roofing permit BTR-23-0567345). `3533 Sam Allen Oaks Cir Plant City` is the exception: Cir, Circle, and CIRCL are widened to street `3533 Sam Allen Oaks` and city `Plant City`, then rows outside that suffix family (such as Blvd or County Road) are dropped. CR is County Road, not Circle. That keeps historical Cir/Circle rows together. A compass point before the name or after the suffix (N, S, E, W, NE, NW, SE, SW, the spelled-out word, or two words such as South East) is a quadrant, not part of the street. `141 Browning Circle Southeast` is searched as `141 Browning Cir`: without that quadrant and with it moved in front (`141 SE Browning Cir`, `141 Southeast Browning Cir`). A permit may omit the quadrant or use that same one in front or behind; a different quadrant does not match. An omitted quadrant still matches in the selected city, including when the source left the city blank. It does not match a bare street that names a different permitting city, so South Central is not East Central and is not a bare Central in another city. `North St` stays the street name North.
 
 ## Street View
 
@@ -92,7 +92,7 @@ Metadata decisions and image bytes are cached in server memory for 24 hours, key
 - Search uses `GET /v1/permits/search` with `state=FL` plus `address` / `parcel` / `permit_number`. The default region is statewide Florida, so a Tampa address such as `19156 Dove Creek Dr` is not discarded for being outside Polk County.
 - An explicit `regionId` of `polk-fl` still allowlists Polk jurisdictions. The app does not send that id. Rows whose state is explicitly outside Florida are still hidden.
 - Current key is on the **Indie** plan (1,000 requests/day, full history). The **free tier** allows 100 requests/day and only the last 30 days; Date filters older than that return HTTP 403 `feature_locked`
-  on free keys older date filters return HTTP 403 `feature_locked` (shown to the user as a clear message). The 30-day notice in results only appears when the API reports a tier window. Responses are not cached (each search is one API request).
+  on free keys older date filters return HTTP 403 `feature_locked` (shown to the user as a clear message). The 30-day notice in results only appears when the API reports a tier window. Successful responses are cached in server memory for 10 minutes. Each search makes at most two PermitStack calls, using the best address variants first, and each call times out after 12 seconds.
 - Some Polk County PermitStack rows have `parcel_id: null`, so a parcel search may miss those until the source publishes parcels. Other Florida counties are unaffected.
 - Each result is labeled `PermitStack · statewide Florida`. Polk-only rows are labeled `Polk County Accela · Polk County only` or `Polk County Property Appraiser · Polk County only`.
 - PermitStack ids (36-character ids) open `/permit/[id]`, including records outside Polk. `polk-accela:` and `polk-pa:` ids link to the county site instead of the PermitStack detail route.
@@ -143,9 +143,11 @@ Refresh (download the zip in a browser from the PA's FTP page; their firewall bl
 python3 scripts/build-pa-permits.py /path/to/ftp_permit.zip   # writes data/pa/*.json.gz (~25 MB)
 ```
 
-`data/pa/` is gitignored (regenerated daily), so it must be present locally when deploying
-(it is bundled via `outputFileTracingIncludes` in `next.config.ts`). If it's missing, that source
-simply returns nothing. Disable with `POLK_PA_ENABLED=false`.
+`data/pa/` is committed and bundled via `outputFileTracingIncludes` in `next.config.ts`
+(about 25 MB gzipped, with the Accela shards, under the serverless size limit).
+`data/pa/meta.json` `built` is the snapshot day. Results say "County file as of" that day, never a permit date later than it.
+If the folder is missing at runtime, every Polk search that would have used it says so
+instead of returning an empty county list. See `docs/DATA_REFRESH.md`. Disable with `POLK_PA_ENABLED=false`.
 
 ## Saved Polk County Accela exports
 
@@ -167,24 +169,20 @@ npx tsx scripts/build-accela-permits.ts /path/to/export-folder \
 
 Rows are deduped by Record Number (most informative copy wins). Rows with no address (some
 exports put it in Description) stay in the normalized file but are not searchable by address.
-`data/accela/` is gitignored like `data/pa/` and bundled via `outputFileTracingIncludes`, so it
-must be present locally when deploying. Disable with `POLK_ACCELA_EXPORT_ENABLED=false`.
+`data/accela/` is committed and bundled the same way (about 6.5 MB gzipped).
+`data/accela/meta.json` stores `asOf` as the newest record date when that is not after `built`. Results say "Data as of" that date.
+A missing folder is reported on the search instead of a silent empty list.
+Disable with `POLK_ACCELA_EXPORT_ENABLED=false`.
 
 ## City of Davenport iWorQ
 
 `src/lib/providers/davenport-iworq.ts` runs only when the city or the address says Davenport. Lakeland, Tampa, and a street with no city do not call it. It merges beside PermitStack and the Polk county sources. Rows are labeled `City of Davenport · city only`.
 
-Address search reads `data/davenport-harvest.json` first (version 1, permits plus an address index). Street, city, and ZIP match loosely, so `1832 Buckeye Rd, Davenport, FL` hits `1832 BUCKEYE RD` and returns permit 210405 (issued 2021-06-25, completed 2022-04-18, Finaled) with captcha disabled. `DAVENPORT_CAPTCHA_*` is optional once the address is in that cache.
+Address search reads `data/davenport-harvest.json` only (version 1, permits plus an address index). Street, city, and ZIP match loosely, so `1832 Buckeye Rd, Davenport, FL` hits `1832 BUCKEYE RD` and returns permit 210405 (issued 2021-06-25, completed 2022-04-18, Finaled). That file is not a city-wide permit list.
 
 The portal is https://portal.iworq.net/DAVENPORT/permits/600. A live address search is `searchField=text6&search=1832%20Buckeye` (house number plus street name, suffix dropped). That request is invisible reCAPTCHA v2 (site key `6Les_AYkAAAAACw9NzcxkcDVfvExxeyw2KS1cao_`). A request with no token is HTTP 302 back to the form, and a 2captcha token often fails the same way because the portal binds the challenge to the solver IP. Detail pages are public: https://portal.iworq.net/DAVENPORT/permit/600/15350875 is permit 210405 at 1832 BUCKEYE RD.
 
-Addresses that are not in the harvest cache:
-
-1. Reuse the `iworq_api_session` cookie from a search that already passed, for about 90 minutes on that server instance.
-2. Otherwise, if `DAVENPORT_CAPTCHA_API_KEY` is set, solve the invisible challenge with 2captcha (`DAVENPORT_CAPTCHA_PROVIDER=2captcha`, the default) or anti-captcha (`DAVENPORT_CAPTCHA_PROVIDER=anticaptcha`). The key is an environment variable. It is not in the repo.
-3. Parse the results table, keep the house, then open the detail page with no captcha.
-
-A cache miss with no solver key adds a notice and does not call the portal. Statewide and Polk results still return. Disable the source with `DAVENPORT_IWORQ_ENABLED=false`. A live test for an uncached address runs only when `DAVENPORT_CAPTCHA_API_KEY` is set.
+Davenport city permits aren't covered yet. The harvest is one saved address, not a city-wide file. A visitor search never waits on 2captcha and does not call the portal. A miss says the city permits aren't covered yet. Statewide and Polk results still return. Disable the source with `DAVENPORT_IWORQ_ENABLED=false`.
 
 Refresh the cache: solve the captcha in a real browser, save the search results HTML and any permit detail HTML, then:
 

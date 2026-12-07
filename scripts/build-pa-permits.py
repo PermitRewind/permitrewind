@@ -43,9 +43,11 @@ def main():
         if not num or agency == "POLK COUNTY PROPERTY APPRAISER": continue
         if not re.match(r"^(RES|COM|TPP)", ptype) or "INSP" in ptype: continue  # in-house PA work items
         issued = d(r["ISSUE_DT"])
+        final = d(r["FINAL_DT"])
+        co = d(r["CO_DT"])
         st = street_key(f'{r["SITE_PFX"]} {r["SITE_STR"]} {r["SITE_TP"]}')
         rec = [num, agency or None, ptype, (r["DSCR"] or "").strip() or None, r["STATUS_DSCR"].strip() or None,
-               issued, d(r["FINAL_DT"]), d(r["CO_DT"]), int(r["EST_VAL"]) if (r["EST_VAL"] or "").isdigit() and int(r["EST_VAL"]) > 0 else None,
+               issued, final, co, int(r["EST_VAL"]) if (r["EST_VAL"] or "").isdigit() and int(r["EST_VAL"]) > 0 else None,
                r["PARCEL_ID"].strip(), (r["SITE_NUM"] or "").strip(), " ".join(f'{r["SITE_PFX"]} {r["SITE_STR"]} {r["SITE_TP"]}'.split()), st]
         kept += 1
         if st: by_addr[shard(st)].append(rec)
@@ -56,7 +58,10 @@ def main():
         for k, recs in groups.items():
             with gzip.open(os.path.join(OUT, f"{prefix}-{k}.json.gz"), "wt", encoding="utf-8") as fh:
                 json.dump(recs, fh, separators=(",", ":"))
-    meta = {"source": "Polk County Property Appraiser ftp_permit", "built": datetime.date.today().isoformat(),
+    built = datetime.date.today().isoformat()
+    meta = {"source": "Polk County Property Appraiser ftp_permit", "built": built,
+            "asOf": built,
+            "asOfBasis": "Build date of this FTP snapshot. Permit issue, final, and CO dates after this day are not the file date.",
             "rows": n, "kept": kept,
             "fields": ["permit","agency","type","desc","status","issued","final","co","value","parcel","siteNum","street","streetKey"]}
     json.dump(meta, open(os.path.join(OUT, "meta.json"), "w"), indent=1)

@@ -361,8 +361,11 @@ export const STREET_TYPE_FALLBACK_CAP = 16;
 /** Suffixes parseAddressQuery accepts that the expand/abbrev maps do not list. */
 const EXTRA_COMPLETE_STREET_TYPES = new Set(["way", "loop", "run", "path", "cr", "circl"]);
 
-/** CR and CIRCL are the same road ending as Circle. The other extras are their own type. */
-const SUFFIX_CANON_EXTRA: Record<string, string> = { cr: "circle", circl: "circle" };
+/**
+ * CIRCL is Circle, the way Polk Accela sometimes stores it.
+ * CR is County Road. It is not Circle.
+ */
+const SUFFIX_CANON_EXTRA: Record<string, string> = { circl: "circle", cr: "countyroad" };
 
 const COMPLETE_STREET_TYPE_TOKENS = new Set<string>([
   ...Object.keys(STREET_TYPE_EXPAND),
@@ -387,7 +390,7 @@ function foldedAddress(value: string): string {
   return foldAddressCase(value).replace(/\s+/g, " ");
 }
 
-/** One id for a finished street type. "Cir", "CIRCLE", and "CR" are "circle". */
+/** One id for a finished street type. "Cir" and "CIRCL" are "circle". "CR" is "countyroad". */
 function canonicalSuffix(token: string): string | null {
   const letters = streetTypeLetters(token);
   if (!letters) return null;
@@ -480,7 +483,11 @@ function streetParts(value: string): StreetParts | null {
   take("end", hasNameWord);
   take("start", hasStreetCore);
   let suffix = "";
-  if (rest.length > 1) {
+  const countyRoad = rest.length >= 2 && rest[rest.length - 2] === "county" && (rest[rest.length - 1] === "road" || rest[rest.length - 1] === "rd");
+  if (countyRoad) {
+    suffix = "countyroad";
+    rest = rest.slice(0, -2);
+  } else if (rest.length > 1) {
     const canon = canonicalSuffix(rest[rest.length - 1]);
     if (canon) {
       suffix = canon;
@@ -489,6 +496,11 @@ function streetParts(value: string): StreetParts | null {
   }
   take("end", hasNameWord);
   take("start", hasStreetCore);
+  rest = canonCountyRoadWords(rest);
+  if (!rest.length && suffix === "countyroad") {
+    rest = ["countyroad"];
+    suffix = "";
+  }
   const name = rest.join("");
   if (!name) return null;
   dirs.sort();
@@ -500,6 +512,13 @@ function streetParts(value: string): StreetParts | null {
  * abbreviation and placement. When only one line names a compass point or a
  * street type, the other line left it off. Two different ones do not match.
  */
+/** "CR 540" and "County Road 540" are one road. A trailing County Road was already taken as the suffix. */
+function canonCountyRoadWords(words: string[]): string[] {
+  if (words[0] === "cr") return ["countyroad", ...words.slice(1)];
+  if (words[0] === "county" && (words[1] === "road" || words[1] === "rd")) return ["countyroad", ...words.slice(2)];
+  return words;
+}
+
 function sameStreetParts(a: StreetParts, b: StreetParts): boolean {
   if (a.number !== b.number || a.name !== b.name || a.residue !== b.residue) return false;
   if (a.suffix && b.suffix && a.suffix !== b.suffix) return false;
@@ -613,16 +632,9 @@ export function streetNamesMatch(a: string, b: string): boolean {
   const left = significant(a);
   const right = significant(b);
   if (!left.length || !right.length) return false;
-  const collapse = (words: string[]) => words.join("");
-  if (collapse(left) === collapse(right)) return true;
-  const [shorter, longer] = collapse(left).length <= collapse(right).length ? [left, right] : [right, left];
-  const target = collapse(shorter);
-  let acc = "";
-  for (const token of longer) {
-    acc += token;
-    if (acc === target) return true;
-  }
-  return false;
+  // The whole name, with the space removed. "Oak" is not "Oak Ridge".
+  // "White" is not "White Dove". "WhiteDove" is "White Dove".
+  return left.join("") === right.join("");
 }
 
 function queryTokens(query: string): string[] {

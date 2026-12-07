@@ -1,6 +1,6 @@
 import "server-only";
 import type { PermitProvider } from "./types";
-import { cityPreference, hardCity, parseAddressQuery, permitAddressMatches, placeKeeps, selectPermitsByCity } from "../address";
+import { cityPreference, filterPermitsByUnit, hardCity, parseAddressQuery, permitAddressMatches, placeKeeps, selectPermitsByCity } from "../address";
 import { Permit, SearchQuery, SearchResult } from "../types";
 
 const norm = (n?: string | null) => (n ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
@@ -16,14 +16,34 @@ function keys(p: Permit): string[] {
   return out;
 }
 
+/** Issue date, else filed, else the county record date, else a final date so a final-only row is not dropped. */
+function filterDate(p: Permit): string | null {
+  return p.dateIssued || p.dateFiled || p.dateRecorded || p.dateCompleted || null;
+}
+
+/**
+ * NEW_CONSTRUCTION matches a new building (PermitStack "NEW_CONSTRUCTION", county "RES NEW" / "COM NEW").
+ * It does not match a word that merely contains "new", such as RENEWAL or NEW ROOF.
+ */
+function categoryMatches(category: string | null | undefined, wanted: string): boolean {
+  const cat = (category ?? "").toUpperCase().replace(/[\s/-]+/g, "_");
+  const want = wanted.toUpperCase().replace(/[\s/-]+/g, "_");
+  if (!want) return true;
+  if (want === "NEW_CONSTRUCTION") {
+    if (cat.includes("RENEW")) return false;
+    return cat === "NEW" || cat === "RES_NEW" || cat === "COM_NEW" || cat.includes("NEW_CONSTRUCTION") || cat.includes("NEW_BUILD") || cat.includes("NEW_HOME");
+  }
+  return cat.includes(want);
+}
+
 function applyFilters(p: Permit, q: SearchQuery, city = true): boolean {
-  const d = p.dateIssued ?? p.dateFiled;
+  const d = filterDate(p);
   if (q.dateFrom && (!d || d < q.dateFrom)) return false;
   if (q.dateTo && (!d || d > q.dateTo)) return false;
   if (!addressKeeps(p, q)) return false;
   if (city && q.city && !supplementalCityKeeps(q, p)) return false;
   if (q.status && !(p.status ?? "").toLowerCase().replace(/[\s-]+/g, "_").includes(q.status.toLowerCase())) return false;
-  if (q.category && !(p.category ?? "").toUpperCase().replace(/[\s/-]+/g, "_").includes(q.category.toUpperCase().replace("NEW_CONSTRUCTION", "NEW"))) return false;
+  if (q.category && !categoryMatches(p.category, q.category)) return false;
   return true;
 }
 
@@ -59,6 +79,7 @@ export class CompositeProvider implements PermitProvider {
       ...extras.map((p) => p.search(query)),
     ]);
     const notices: string[] = [];
+    const freshness: string[] = [];
     const byNum = new Map<string, Permit>();
     const merged: Permit[] = [];
     let total: number | null = 0;
@@ -67,12 +88,15 @@ export class CompositeProvider implements PermitProvider {
       const ks = keys(p);
       const existing = ks.map((k) => byNum.get(k)).find(Boolean);
       if (existing) {
-        if (p.source && p.source !== existing.source) existing.alsoIn = [...(existing.alsoIn ?? []), p.source];
+        if (p.source && p.source !== existing.source && !existing.alsoIn?.includes(p.source)) {
+          existing.alsoIn = [...(existing.alsoIn ?? []), p.source];
+        }
         existing.sourceUrl ??= p.sourceUrl;
         existing.contractorName ??= p.contractorName;
         existing.contractorLicense ??= p.contractorLicense;
         existing.estimatedValue ??= p.estimatedValue;
         existing.dateIssued ??= p.dateIssued;
+        existing.dateRecorded ??= p.dateRecorded;
         // Final date preference: City of Davenport iWorQ > county inspection (Accela) > PermitStack completed > Polk Property Appraiser FINAL_DT.
         const rank = (src?: string) => (src === "City of Davenport" ? 4 : src === "Polk County Accela" ? 3 : src === "PermitStack" ? 2 : 1);
         if (p.dateCompleted && (!existing.dateCompleted || rank(p.source) > (existing.finalFrom ? rank(existing.finalFrom) : rank(existing.source)))) {
@@ -91,6 +115,7 @@ export class CompositeProvider implements PermitProvider {
     if (main.status === "fulfilled") {
       main.value.permits.forEach(add);
       notices.push(...main.value.notices);
+      for (const line of main.value.freshness ?? []) if (!freshness.includes(line)) freshness.push(line);
       total = main.value.total;
     }
     const relaxedPools: Permit[][] = [];
@@ -101,6 +126,7 @@ export class CompositeProvider implements PermitProvider {
         relaxedPools.push(pool);
         pool.filter((p) => applyFilters(p, query)).forEach(add);
         notices.push(...r.value.notices);
+        for (const line of r.value.freshness ?? []) if (!freshness.includes(line)) freshness.push(line);
       } else {
         console.error(`${name} failed`, r.reason);
         notices.push(`${name} is unavailable right now; showing other sources only.`);
@@ -113,12 +139,13 @@ export class CompositeProvider implements PermitProvider {
       if (rest.every((r) => r.status === "rejected")) throw main.reason;
       notices.unshift(`${this.primary.name} is unavailable right now (${main.reason?.message ?? "error"}).`);
     }
-    merged.sort((a, b) => {
+    const permits = filterPermitsByUnit(merged, query.unitNumber);
+    permits.sort((a, b) => {
       const byCity = cityPreference(query.city, a) - cityPreference(query.city, b);
       if (byCity) return byCity;
-      return (b.dateIssued ?? b.dateFiled ?? "") > (a.dateIssued ?? a.dateFiled ?? "") ? 1 : -1;
+      return (b.dateIssued ?? b.dateRecorded ?? b.dateFiled ?? b.dateCompleted ?? "") > (a.dateIssued ?? a.dateRecorded ?? a.dateFiled ?? a.dateCompleted ?? "") ? 1 : -1;
     });
-    return { permits: merged, total: Math.max(total ?? 0, merged.length), page: 1, perPage: merged.length, notices };
+    return { permits, total: Math.max(total ?? 0, permits.length), page: 1, perPage: permits.length, notices, freshness };
   }
 
   getPermit(id: string): Promise<Permit | null> {

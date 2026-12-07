@@ -134,7 +134,7 @@ test("605 South Central Avenue Bartow excludes a Winter Haven permit and lists B
   }
 });
 
-test("selected Bartow search falls back when the abbreviated city query misses", async () => {
+test("selected Bartow search stops after two address queries and does not call the loose street name", async () => {
   const bartow = stackRow({ id: "cccccccc-cccc-4ccc-8ccc-ccccccccccc2", permit_number: "BT-1", address_street: "605 SOUTH CENTRAL AVENUE", address_city: null, jurisdiction_name: "City of Bartow", date_issued: "2011-01-01" });
   const winter = stackRow({ id: "cccccccc-cccc-4ccc-8ccc-ccccccccccc1", permit_number: "WH-1", address_street: "605 SOUTH CENTRAL AVENUE", address_city: "WINTER HAVEN", jurisdiction_name: "City of Winter Haven", date_issued: "2024-06-01" });
   const seen: URL[] = [];
@@ -148,8 +148,8 @@ test("selected Bartow search falls back when the abbreviated city query misses",
     const result = await new PermitStackProvider("test-key").search({
       mode: "address", q: "605 South Central Avenue", city: "Bartow", state: "FL", zip: "33830",
     });
-    assert.deepEqual(seen.map((url) => url.searchParams.get("address")), ["605 S Central Ave", "605 Central Ave", "605 South Central Ave", "Central"]);
-    assert.deepEqual(result.permits.map((p) => p.permitNumber), ["BT-1"]);
+    assert.deepEqual(seen.map((url) => url.searchParams.get("address")), ["605 S Central Ave", "605 Central Ave"]);
+    assert.deepEqual(result.permits, []);
   } finally {
     restore();
   }
@@ -325,10 +325,7 @@ test("141 Browning Circle Southeast searches the street without the quadrant and
       county: "Polk",
     });
     assert.deepEqual(result.permits.map((permit) => permit.permitNumber).sort(), ["BLD-H-148765", "BT-2022-1905", "BT-2024-4680"]);
-    assert.equal(seen[0], "141 Browning");
-    assert.ok(seen.includes("141 Browning Cir"));
-    assert.ok(seen.includes("141 SE Browning Cir"));
-    assert.ok(seen.includes("141 Southeast Browning Cir"));
+    assert.deepEqual(seen, ["141 Browning", "141 SE Browning Cir"]);
     assert.equal(seen.includes("141 Browning Circle Southeast"), false);
     assert.equal(result.permits.some((permit) => permit.permitNumber === "NE-OTHER"), false);
     assert.equal(result.permits.some((permit) => permit.permitNumber === "BT-OTHER-CITY"), false);
@@ -586,7 +583,7 @@ test("Tampa search still surfaces a PermitStack failure when Polk sources are sk
   );
 });
 
-test("3533 Sam Allen Oaks Cir Plant City keeps Cir, Circle, and CR including SFR40294", async () => {
+test("3533 Sam Allen Oaks Cir Plant City keeps Circle rows and leaves County Road separate", async () => {
   let seen: URL | undefined;
   const rows = [
     stackRow({ id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1", permit_number: "PC-1", address_street: "3533 SAM ALLEN OAKS CIR", address_city: "PLANT CITY", jurisdiction_name: "Plant City" }),
@@ -600,18 +597,22 @@ test("3533 Sam Allen Oaks Cir Plant City keeps Cir, Circle, and CR including SFR
     return { body: { results: rows, total: rows.length, page: 1, per_page: 100 } };
   });
   try {
-    for (const q of ["3533 Sam Allen Oaks Cir Plant City", "3533 Sam Allen Oaks Circle, Plant City, FL", "3533 Sam Allen Oaks CR Plant City"]) {
+    for (const q of ["3533 Sam Allen Oaks Cir Plant City", "3533 Sam Allen Oaks Circle, Plant City, FL"]) {
       const result = await new PermitStackProvider("test-key").search({ mode: "address", q });
-      assert.deepEqual(result.permits.map((p) => p.permitNumber).sort(), ["PC-1", "PC-2", "PC-3", "SFR40294"]);
+      assert.deepEqual(result.permits.map((p) => p.permitNumber).sort(), ["PC-1", "PC-2", "PC-3"]);
+      assert.equal(result.permits.some((p) => p.permitNumber === "SFR40294"), false);
       assert.equal(seen?.searchParams.get("address"), "3533 Sam Allen Oaks");
       assert.equal(seen?.searchParams.get("city"), "Plant City");
       assert.equal(seen?.searchParams.get("state"), "FL");
       assert.equal(seen?.searchParams.get("zip_code"), null);
     }
+    const countyRoad = await new PermitStackProvider("test-key").search({ mode: "address", q: "3533 Sam Allen Oaks CR Plant City" });
+    assert.deepEqual(countyRoad.permits.map((p) => p.permitNumber), ["SFR40294"]);
+    assert.equal(seen?.searchParams.get("address"), "3533 Sam Allen Oaks Cr");
     const selected = await new PermitStackProvider("test-key").search({
       mode: "address", q: "3533 Sam Allen Oaks Circle", city: "Plant City", state: "FL", zip: "33565", county: "Hillsborough",
     });
-    assert.deepEqual(selected.permits.map((p) => p.permitNumber).sort(), ["PC-1", "PC-2", "PC-3", "SFR40294"]);
+    assert.deepEqual(selected.permits.map((p) => p.permitNumber).sort(), ["PC-1", "PC-2", "PC-3"]);
     assert.equal(seen?.searchParams.get("address"), "3533 Sam Allen Oaks");
     assert.equal(seen?.searchParams.get("city"), "Plant City");
     assert.equal(seen?.searchParams.get("zip_code"), null);
@@ -764,6 +765,72 @@ test("3806 Whitedove Drive returns the two Lakeland permits for either spelling"
   } finally {
     restore();
   }
+});
+
+test("a final-only county row stays in range and new construction is not a renewal", async () => {
+  const finalOnly = permit({
+    id: "polk-accela:F-1",
+    permitNumber: "F-1",
+    address: "10 OAK ST",
+    city: "Lakeland",
+    dateIssued: null,
+    dateFiled: null,
+    dateCompleted: "2020-06-01",
+    category: "RES NEW",
+    source: "Polk County Accela",
+  });
+  const renewal = permit({
+    id: "polk-accela:R-1",
+    permitNumber: "R-1",
+    address: "10 OAK ST",
+    city: "Lakeland",
+    dateIssued: "2020-06-01",
+    category: "RENEWAL",
+    source: "Polk County Accela",
+  });
+  const newRoof = permit({
+    id: "polk-accela:N-1",
+    permitNumber: "N-1",
+    address: "10 OAK ST",
+    city: "Lakeland",
+    dateIssued: "2020-06-01",
+    category: "NEW ROOF",
+    source: "Polk County Accela",
+  });
+  const extra = {
+    name: "Polk County Accela",
+    appliesTo: () => true,
+    async search() {
+      return { permits: [finalOnly, renewal, newRoof], total: 3, page: 1, perPage: 3, notices: [] };
+    },
+    async getPermit() {
+      return null;
+    },
+  };
+  const primary = {
+    name: "PermitStack",
+    async search() {
+      return { permits: [], total: 0, page: 1, perPage: 0, notices: [] };
+    },
+    async getPermit() {
+      return null;
+    },
+  };
+  const dated = await new CompositeProvider(primary, [extra]).search({
+    mode: "address",
+    q: "10 Oak St",
+    city: "Lakeland",
+    dateFrom: "2020-01-01",
+    dateTo: "2020-12-31",
+  });
+  assert.ok(dated.permits.some((row) => row.permitNumber === "F-1"));
+  const built = await new CompositeProvider(primary, [extra]).search({
+    mode: "address",
+    q: "10 Oak St",
+    city: "Lakeland",
+    category: "NEW_CONSTRUCTION",
+  });
+  assert.deepEqual(built.permits.map((row) => row.permitNumber), ["F-1"]);
 });
 
 test("live PermitStack search for 19156 Dove Creek Dr returns three Tampa permits", { skip: !process.env.PERMITSTACK_API_KEY }, async () => {

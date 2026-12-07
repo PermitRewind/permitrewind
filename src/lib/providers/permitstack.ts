@@ -1,12 +1,15 @@
 import "server-only";
 import type { PermitProvider } from "./types";
-import { cityPreference, hardCity, loosePermitStackAddress, parseAddressQuery, permitAddressMatches, permitAddressQueries, selectPermitsByCity, splitStreetUnit } from "../address";
+import { cityPreference, hardCity, parseAddressQuery, permitAddressMatches, permitAddressQueries, selectPermitStackQueries, selectPermitsByCity, splitStreetUnit } from "../address";
 import { getRegion, permitInCoverage } from "../jurisdictions";
 import { isPermitStackId } from "../permit-link";
 import { Permit, ProviderError, SearchQuery, SearchResult } from "../types";
 
 const BASE_URL = process.env.PERMITSTACK_BASE_URL || "https://api.permit-stack.com";
 const PER_PAGE = 100;
+const REQUEST_TIMEOUT_MS = 12_000;
+const CACHE_TTL_MS = 10 * 60 * 1000;
+const CACHE_LIMIT = 100;
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 function mapPermit(r: any): Permit {
@@ -56,6 +59,7 @@ function mapPermit(r: any): Permit {
 
 export class PermitStackProvider implements PermitProvider {
   name = "PermitStack";
+  private cache = new Map<string, { at: number; body: unknown }>();
   constructor(private apiKey?: string) {}
 
   private async request(path: string, params?: Record<string, string | undefined>) {
@@ -64,9 +68,18 @@ export class PermitStackProvider implements PermitProvider {
     }
     const url = new URL(path, BASE_URL);
     for (const [k, v] of Object.entries(params ?? {})) if (v) url.searchParams.set(k, v);
+    const key = url.toString();
+    const now = Date.now();
+    const hit = this.cache.get(key);
+    if (hit && now - hit.at < CACHE_TTL_MS) {
+      this.cache.delete(key);
+      this.cache.set(key, hit);
+      return hit.body;
+    }
     const res = await fetch(url, {
       headers: { "X-API-Key": this.apiKey, Accept: "application/json" },
-      cache: "no-store", // always fresh; avoids serving responses cached under an old key/plan
+      cache: "no-store",
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     const body = await res.json().catch(() => null);
     if (!res.ok) {
@@ -80,6 +93,12 @@ export class PermitStackProvider implements PermitProvider {
           ? "The permit data service rejected our API key."
           : `Permit data service error (HTTP ${res.status}).`);
       throw new ProviderError(msg, res.status, typeof d === "object" ? d?.error : undefined);
+    }
+    this.cache.set(key, { at: now, body });
+    while (this.cache.size > CACHE_LIMIT) {
+      const oldest = this.cache.keys().next().value;
+      if (!oldest) break;
+      this.cache.delete(oldest);
     }
     return body;
   }
@@ -106,13 +125,9 @@ export class PermitStackProvider implements PermitProvider {
     const attempts: Record<string, string | undefined>[] = [];
     const specificAddresses = parsed ? permitAddressQueries(parsed) : [];
     if (query.mode === "address" && parsed) {
-      for (const address of specificAddresses) attempts.push({ ...base, address, city: apiCity });
-      const loose = loosePermitStackAddress(parsed);
-      if (loose && !specificAddresses.some((address) => address.toLowerCase() === loose.toLowerCase())) {
-        attempts.push({ ...base, address: loose, city: apiCity });
-      }
-      if (apiCity) {
-        for (const address of specificAddresses) attempts.push({ ...base, address });
+      // At most two paid calls. The best lines (suffix, then abbreviated quadrant) come first.
+      for (const address of selectPermitStackQueries(parsed, specificAddresses)) {
+        attempts.push({ ...base, address, city: apiCity });
       }
     } else if (query.mode === "parcel") {
       attempts.push({ ...base, parcel: q, city: apiCity });
@@ -141,27 +156,15 @@ export class PermitStackProvider implements PermitProvider {
         mergedRows.push(row);
       }
     };
-    // Compound spellings are the same street, so their rows are unioned.
-    // A shorter street, then a query without city, run only when that union is empty.
-    const compoundCount = query.mode === "address" && parsed ? specificAddresses.length : 1;
+    // The capped variants are the same street (compound spellings, quadrant in front). Union them.
+    if (!attempts.length) attempts.push(base);
     body = await this.request("/v1/permits/search", attempts[0]);
     take(body);
-    for (let i = 1; i < compoundCount && i < attempts.length; i++) {
+    for (let i = 1; i < attempts.length; i++) {
       body = await this.request("/v1/permits/search", attempts[i]);
       take(body);
     }
-    let picked = keep(mergedRows);
-    for (let i = compoundCount; i < attempts.length && picked.permits.length === 0; i++) {
-      body = await this.request("/v1/permits/search", attempts[i]);
-      const next = keep([...(body.results ?? [])]);
-      if (next.permits.length || next.all.length) {
-        mergedRows.length = 0;
-        seenIds.clear();
-        take(body);
-        picked = next;
-      }
-    }
-    const { all, covered, permits } = picked;
+    const { all, covered, permits } = keep(mergedRows);
     permits.sort((a, b) => cityPreference(wantedCity, a) - cityPreference(wantedCity, b) || ((b.dateIssued ?? b.dateFiled ?? "") > (a.dateIssued ?? a.dateFiled ?? "") ? 1 : -1));
 
     const notices: string[] = [];

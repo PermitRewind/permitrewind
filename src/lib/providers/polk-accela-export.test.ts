@@ -94,7 +94,8 @@ test("address search matches across compass words, street types, and case", asyn
   assert.equal(dove.permits.find((p) => p.permitNumber === "BPS-2024-12")?.recordKind, "other");
   const p = (await provider.search({ mode: "address", q: "141 Browning Cir", city: "Winter Haven" })).permits.find((x) => x.permitNumber === "BT-2024-4680")!;
   assert.equal(p.source, "Polk County Accela");
-  assert.equal(p.dateIssued, "2024-03-21");
+  assert.equal(p.dateIssued, null);
+  assert.equal(p.dateRecorded, "2024-03-21");
   assert.equal(p.city, "WINTER HAVEN");
   assert.match(p.description ?? "", /HVAC CHANGEOUT.*FLA HIGHLANDS/);
   assert.equal(p.sourceUrl, "https://aca-prod.accela.com/POLKCO/Cap/GlobalSearchResults.aspx?QueryText=BT-2024-4680");
@@ -136,6 +137,24 @@ test("a record from the live portal and the saved export shows once", async () =
   assert.equal(merged.sourceUrl, live.sourceUrl);
   assert.equal(merged.contractorName, "ACME AIR");
   assert.equal(merged.alsoIn, undefined);
+});
+
+test("live Accela and the saved export do not list Polk County Accela twice", async () => {
+  const dir = await shardDir();
+  const saved = new PolkAccelaExportProvider(dir);
+  const q: SearchQuery = { mode: "address", q: "141 Browning Circle Southeast, Winter Haven, FL 33884", city: "Winter Haven" };
+  const savedRow = (await saved.search(q)).permits.find((p) => p.permitNumber === "BT-2024-4680")!;
+  const stack = {
+    ...savedRow,
+    id: "11111111-1111-4111-8111-111111111111",
+    source: "PermitStack",
+    sourceUrl: null,
+    address: "141 BROWNING CIR",
+  };
+  const live = { ...savedRow, sourceUrl: "https://aca-prod.accela.com/POLKCO/Cap/CapDetail.aspx?capID1=REC24" };
+  const composite = new CompositeProvider(stub("PermitStack", [stack]), [stub("Polk County Accela", [live]), saved]);
+  const merged = (await composite.search(q)).permits.find((p) => p.permitNumber === "BT-2024-4680");
+  assert.deepEqual(merged?.alsoIn, ["Polk County Accela"]);
 });
 
 test("saved records still show when the live portal fails", async () => {

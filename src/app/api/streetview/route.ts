@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { loadStreetView, STREET_VIEW_UNAVAILABLE } from "@/lib/streetview";
+import { readAddressSelection } from "@/lib/address-selection";
+import { clientIp, STREETVIEW_RATE_LIMIT, takeRateLimit } from "@/lib/rate-limit";
+import { loadStreetView, STREET_VIEW_UNAVAILABLE, streetViewRequestAllowed } from "@/lib/streetview";
 
 export const dynamic = "force-dynamic";
 
@@ -25,9 +27,23 @@ function numberParam(value: string | null): number | null {
 }
 
 export async function GET(req: NextRequest) {
+  const limit = takeRateLimit(`streetview:${clientIp(req.headers.get("x-forwarded-for"))}`, STREETVIEW_RATE_LIMIT);
+  if (!limit.ok) {
+    return NextResponse.json(
+      { status: "unavailable", message: "Too many photo requests from this network. Please wait a few minutes and try again.", reason: "rate_limited" },
+      { status: 429, headers: { "Cache-Control": "no-store", "Retry-After": String(limit.retryAfterSec) } },
+    );
+  }
   const address = req.nextUrl.searchParams.get("address") ?? "";
   const lat = numberParam(req.nextUrl.searchParams.get("lat"));
   const lng = numberParam(req.nextUrl.searchParams.get("lng"));
+  const selection = readAddressSelection(req.nextUrl.searchParams.get("sel"));
+  if (!selection || !streetViewRequestAllowed(selection, address, lat, lng)) {
+    return NextResponse.json(
+      { status: "unavailable", message: STREET_VIEW_UNAVAILABLE, reason: "unauthorized" },
+      { status: 403, headers: { "Cache-Control": "no-store" } },
+    );
+  }
   try {
     const result = await loadStreetView({ address, lat, lng });
     if (!result.ok) {

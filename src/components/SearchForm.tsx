@@ -122,7 +122,7 @@ export default function SearchForm({
             <label htmlFor="q" className="mb-1 block text-xs font-medium text-neutral-200">Street address</label>
             <AddressSuggestInput id="q" value={q} onChange={onAddressChange} onSelect={onAddressSelect} placeholder={current.placeholder} suggestOnMount={suggestOnMount} hintClassName="text-neutral-300" />
           </div>
-          {showUnit && (
+          {showUnit ? (
             <div className="grid grid-cols-2 gap-2">
               <label className="text-xs font-medium text-neutral-200">Unit type
                 <select value={unitType} onChange={(e) => setUnitType(e.target.value)} className={`${field} mt-1`}>
@@ -133,6 +133,10 @@ export default function SearchForm({
                 <input value={unitNumber} onChange={(e) => setUnitNumber(e.target.value)} className={`${field} mt-1`} inputMode="text" />
               </label>
             </div>
+          ) : (
+            <button type="button" onClick={() => { setShowUnit(true); setUnitType((cur) => cur || "Apt"); }} className="self-start text-xs font-medium text-neutral-200 underline">
+              Add apt, unit, or suite
+            </button>
           )}
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             <label className="text-xs font-medium text-neutral-200">City

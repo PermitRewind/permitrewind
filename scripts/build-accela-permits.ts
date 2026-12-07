@@ -73,6 +73,9 @@ async function main() {
   }
 
   const dates = recs.map((r) => r[3]).filter((d): d is string => !!d).sort();
+  const built = new Date().toLocaleDateString("en-CA");
+  const newestRecord = dates[dates.length - 1] ?? null;
+  const asOf = newestRecord && newestRecord <= built ? newestRecord : built;
   const count = (vals: (string | null)[]) => {
     const m = new Map<string, number>();
     for (const v of vals) m.set(v ?? "(none)", (m.get(v ?? "(none)") ?? 0) + 1);
@@ -80,7 +83,7 @@ async function main() {
   };
   const summary = {
     source: "Polk County Accela Citizen Access exports (aca-prod.accela.com/POLKCO)",
-    built: new Date().toLocaleDateString("en-CA"),
+    built,
     files: files.length,
     rows: all.length,
     uniqueRecords: rows.length,
@@ -88,6 +91,8 @@ async function main() {
     indexedByAddress: indexed,
     noAddress: recs.filter((r) => !r[9]).length,
     noCity: recs.filter((r) => r[9] && !r[10]).length,
+    asOf,
+    asOfBasis: "Newest record Date that is not after the shard build date. A later date is not used as data as of.",
     dateRange: { first: dates[0] ?? null, last: dates[dates.length - 1] ?? null },
     recordPrefixes: count(recs.map((r) => r[0].match(/^([A-Z]+-(?:H-)?)/)?.[1] ?? "(numeric)")),
     recordTypes: count(recs.map((r) => r[1])),

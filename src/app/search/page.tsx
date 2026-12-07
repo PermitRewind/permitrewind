@@ -9,7 +9,7 @@ import { ADDRESS_SUGGEST_MIN_CHARS } from "@/lib/address-normalize";
 import { ADDRESS_SELECTION_MESSAGE, evaluateAddressSubmission } from "@/lib/address-selection";
 import { Permit, ProviderError, SearchMode, SearchQuery, SearchResult } from "@/lib/types";
 import { shownPermitCity } from "@/lib/address";
-import { bestDate, finalDate, fmtDate, fmtLabel, permitLocationLines, resultsDisplayCity, resultsPlaceLabel, sourceAttribution, statusColor } from "@/lib/format";
+import { datedPermitLine, finalDate, fmtDate, fmtLabel, permitLocationLines, resultsDisplayCity, resultsPlaceLabel, sourceAttribution, statusColor } from "@/lib/format";
 import { permitLinkTarget } from "@/lib/permit-link";
 import { previewStreetView, propertyStreetViewAddress } from "@/lib/streetview";
 
@@ -57,7 +57,7 @@ export default async function SearchPage({ searchParams }: { searchParams: Promi
   // One photo for this address. Metadata runs beside the permit search.
   // The image itself loads from /api/streetview so the Google key stays on the server.
   const streetViewPromise = selection && propertyAddress
-    ? previewStreetView({ address: propertyAddress, lat: selection.lat, lng: selection.lng }).catch(() => ({
+    ? previewStreetView({ address: propertyAddress, lat: selection.lat, lng: selection.lng, sel: one(sp.sel) }).catch(() => ({
         available: false as const,
         src: null,
       }))
@@ -190,6 +190,9 @@ export default async function SearchPage({ searchParams }: { searchParams: Promi
           {otherCount > 0 && (
             <p className="mb-3 text-sm text-slate-600">{showOther ? `Includes ${otherCount} other record(s) (e.g. lien/permit search requests), labeled "Other record". Use the Other records filter to hide them.` : `${otherCount} other record(s) (lien/permit search requests) hidden by filter.`}</p>
           )}
+          {(result.freshness ?? []).map((line) => (
+            <p key={line} className="mb-3 text-sm text-slate-600">{line}</p>
+          ))}
           {result.notices.map((n) => (
             <p key={n} className="mb-3 rounded-md bg-amber-50 border border-amber-200 px-3 py-2 text-sm text-amber-900">{n}</p>
           ))}
@@ -200,12 +203,12 @@ export default async function SearchPage({ searchParams }: { searchParams: Promi
               <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
                 <table className="w-full text-sm">
                   <thead className="bg-slate-100 text-left text-slate-600">
-                    <tr>{["Permit Issue Date", "Permit Final Date", "Permit #", "Type", "Status", "Description", "Address", "Source"].map((h) => <th key={h} className="px-3 py-2 font-medium">{h}</th>)}</tr>
+                    <tr>{["Date", "Permit Final Date", "Permit #", "Type", "Status", "Description", "Address", "Source"].map((h) => <th key={h} className="px-3 py-2 font-medium">{h}</th>)}</tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {result.permits.map((p) => (
                       <tr key={p.id} className="hover:bg-brand-50 align-top">
-                        <td className="px-3 py-2 whitespace-nowrap">{fmtDate(bestDate(p))}</td>
+                        <td className="px-3 py-2 whitespace-nowrap">{datedPermitLine(p)}</td>
                         <td className="px-3 py-2 whitespace-nowrap">{fmtDate(finalDate(p))}</td>
                         <td className="px-3 py-2 whitespace-nowrap"><PermitLink p={p} className="text-brand-600 font-medium hover:underline" /></td>
                         <td className="px-3 py-2">{p.recordKind === "other" ? <span className="rounded bg-slate-200 px-1.5 py-0.5 text-xs font-medium text-slate-700">Other record</span> : null} {fmtLabel(p.category)}{p.contractorName ? <div className="text-xs text-slate-500">{p.contractorName}{p.estimatedValue != null ? ` · $${p.estimatedValue.toLocaleString("en-US")}` : ""}</div> : null}</td>
@@ -224,7 +227,7 @@ export default async function SearchPage({ searchParams }: { searchParams: Promi
                     <div className="block rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
                       <div className="flex justify-between text-sm">
                         <PermitLink p={p} className="font-semibold text-brand-700 underline" />
-                        <span className="text-right text-xs text-slate-500">Issued {fmtDate(bestDate(p))}<br />Final {fmtDate(finalDate(p))}</span>
+                        <span className="text-right text-xs text-slate-500">{datedPermitLine(p)}<br />Final {fmtDate(finalDate(p))}</span>
                       </div>
                       <div className="mt-1 flex gap-2 items-center text-xs">
                         <span className="font-medium">{fmtLabel(p.category)}</span>

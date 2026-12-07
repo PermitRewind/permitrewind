@@ -10,7 +10,8 @@ function csvCell(v: unknown) {
 export default function ResultsActions({ permits, filename }: { permits: Permit[]; filename: string }) {
   function exportCsv() {
     const cols: [string, (p: Permit) => unknown][] = [
-      ["Permit Number", (p) => p.permitNumber], ["Permit Issue Date", (p) => p.dateIssued ?? p.dateFiled],
+      ["Permit Number", (p) => p.permitNumber], ["Permit Issue Date", (p) => p.dateIssued],
+      ["Record date", (p) => p.dateRecorded],
       ["Permit Final Date", (p) => p.dateCompleted ?? "-"], ["Date Filed", (p) => p.dateFiled], ["Category", (p) => p.category], ["Status", (p) => p.status],
       ["Description", (p) => p.description], ["Street address", (p) => p.address], ["Unit type", (p) => p.unitType], ["Unit number", (p) => p.unitNumber],
       ["City", (p) => p.city], ["State", (p) => p.state], ["ZIP", (p) => p.zip], ["County", (p) => p.county],

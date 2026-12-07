@@ -1,0 +1,25 @@
+name: County file refresh
+
+# Visible weekly reminder. The Polk Property Appraiser FTP and Accela Citizen
+# Access block scripted downloads, so this job does not fetch. It prints the
+# committed freshness dates. Refresh by hand using docs/DATA_REFRESH.md.
+on:
+  schedule:
+    - cron: "0 12 * * 1"
+  workflow_dispatch:
+
+jobs:
+  freshness:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Report committed county-file dates
+        run: |
+          echo "Polk Property Appraiser file"
+          node -e "const m=require('./data/pa/meta.json'); console.log('as of', m.asOf); console.log(m.asOfBasis)"
+          echo
+          echo "Saved Polk Accela export"
+          node -e "const m=require('./data/accela/meta.json'); console.log('as of', m.asOf); console.log(m.asOfBasis)"
+          echo
+          echo "Automated download is blocked by the county firewall and the Accela site."
+          echo "Follow docs/DATA_REFRESH.md, commit the new shards, and this date will show on search results."

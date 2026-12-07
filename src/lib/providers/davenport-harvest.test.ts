@@ -125,9 +125,6 @@ test("saved fixtures do not keep captcha tokens", () => {
 test("address search does not call the portal when the harvest cache hits", async () => {
   let called = false;
   const provider = new DavenportIworqProvider({
-    solve: async () => {
-      throw new Error("captcha should not run for a cached address");
-    },
     fetchImpl: (async () => {
       called = true;
       return new Response("", { status: 500 });
@@ -139,10 +136,9 @@ test("address search does not call the portal when the harvest cache hits", asyn
   assert.deepEqual(result.notices, []);
 });
 
-test("a rejected live captcha search still returns the harvested Buckeye permit", async () => {
+test("a harvest hit does not call the portal, and a miss says city permits are not covered", async () => {
   let calls = 0;
   const provider = new DavenportIworqProvider({
-    solve: async () => "test-token",
     fetchImpl: (async () => {
       calls += 1;
       return new Response(null, { status: 302, headers: { location: "https://portal.iworq.net/DAVENPORT/permits/600" } });
@@ -154,9 +150,9 @@ test("a rejected live captcha search still returns the harvested Buckeye permit"
   assert.equal(result.permits[0]?.permitNumber, "210405");
   assert.equal(result.permits[0]?.dateIssued, "2021-06-25");
   const missed = await provider.search({ mode: "address", q: "4100 Main Street", city: "Davenport" });
-  assert.equal(calls, 1);
+  assert.equal(calls, 0);
   assert.deepEqual(missed.permits, []);
-  assert.match(missed.notices.join(" "), /did not accept/);
+  assert.match(missed.notices.join(" "), /aren't covered yet/);
 });
 
 test("composite address search merges the Davenport cache without a captcha", async () => {
