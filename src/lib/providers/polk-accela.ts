@@ -196,7 +196,8 @@ export class PolkAccelaProvider implements PermitProvider {
           parcelId: null,
           jurisdiction: "Polk County",
           dateFiled: null,
-          dateIssued: date, // grid "Date" (record date) shown as the permit issue date
+          dateIssued: null,
+          dateRecorded: date, // grid "Date" is the record date, not an issue date
           dateCompleted: null,
           estimatedValue: null,
           contractorName: null,

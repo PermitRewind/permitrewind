@@ -1,6 +1,8 @@
 {
  "source": "Polk County Accela Citizen Access exports (aca-prod.accela.com/POLKCO)",
  "built": "2026-11-30",
+ "asOf": "2026-11-09",
+ "asOfBasis": "Newest record Date in the committed export (dateRange.last). The shard build date is 2026-11-30. The site shows the newest record date as data as of. scripts/build-accela-permits.ts writes asOf from that same newest Date on the next refresh.",
  "files": 54,
  "rows": 173085,
  "uniqueRecords": 166330,

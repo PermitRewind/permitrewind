@@ -1,16 +1,17 @@
-import { compassAbbrev, compassFull, compassPairAbbrev, isIncompleteStreetTypeToken, isSubstantialStreetToken, streetNameForms, streetNamesMatch, fuzzyKnownCity } from "./address-normalize";
+import { compassAbbrev, compassFull, compassPairAbbrev, isIncompleteStreetTypeToken, isSubstantialStreetToken, streetNameForms, fuzzyKnownCity } from "./address-normalize";
 import { CITY_SUGGESTIONS, isPermittingCity, isPolkCity, localityFromQuery, normalizePlace, trailingKnownCity } from "./jurisdictions";
 
 /**
- * Street-suffix families. PermitStack stores the same road as Cir, Circle, or CR,
- * so a search for one of those must keep the others.
+ * Street-suffix families. Circle is CIR, CIRCLE, or CIRCL (Polk Accela stores
+ * Circle as CIR or CIRCL). CR is County Road, not Circle.
  */
 const SUFFIX_GROUPS: string[][] = [
-  ["CIR", "CIRCLE", "CIRCL", "CR"],
+  ["CIR", "CIRCLE", "CIRCL"],
   ["DR", "DRIVE"],
   ["ST", "STREET"],
   ["AVE", "AVENUE", "AV"],
   ["RD", "ROAD"],
+  ["CR"],
   ["BLVD", "BOULEVARD"],
   ["LN", "LANE"],
   ["CT", "COURT"],
@@ -162,9 +163,15 @@ export function parseAddressQuery(raw: string): ParsedAddress {
   // Quadrant before the name ("SE Browning", "South Central", "South East Browning").
   take("start", hasStreetCore);
   let suffix: string | null = null;
-  if (rest.length) {
+  const countyRoad = rest.length >= 2
+    && letters(rest[rest.length - 2]) === "COUNTY"
+    && (letters(rest[rest.length - 1]) === "ROAD" || letters(rest[rest.length - 1]) === "RD");
+  if (countyRoad && rest.length > 2) {
+    suffix = "CR";
+    rest = rest.slice(0, -2);
+  } else if (!countyRoad && rest.length > 1) {
     const last = letters(rest[rest.length - 1]);
-    if (last && SUFFIX_TO_GROUP.has(last) && rest.length > 1) {
+    if (last && SUFFIX_TO_GROUP.has(last)) {
       suffix = last;
       rest = rest.slice(0, -1);
     }
@@ -185,24 +192,21 @@ function tokens(s: string): string[] {
   return n ? n.split(" ") : [];
 }
 
-/** Cir/Circle/CR are stored interchangeably. Other suffixes stay as typed so the API query matches raw PermitStack. */
+/** Cir/Circle/CIRCL stay unsuffixed so those spellings match. CR is County Road and keeps its suffix. */
 function expandsSuffix(suffix: string | null): boolean {
   if (!suffix) return false;
   const group = suffixEquivalents(suffix);
-  return group.includes("CIR") && group.includes("CR");
+  return group.includes("CIR") && group.includes("CIRCLE");
 }
 
-function containsSequence(hay: string[], needle: string[]): boolean {
-  if (!needle.length || hay.length < needle.length) return false;
-  for (let i = 0; i <= hay.length - needle.length; i++) {
-    if (needle.every((t, j) => hay[i + j] === t)) return true;
-  }
-  return false;
-}
-
-/** Last recognized suffix in the line, so "DR N" and "N DOVE CREEK DR" both count as DR. */
+/** Last recognized suffix in the line, so "DR N" and "N DOVE CREEK DR" both count as DR. "County Road" counts as CR. */
 function suffixInLine(line: string): string | null {
   const parts = tokens(line);
+  if (parts.length >= 2) {
+    const prev = parts[parts.length - 2].replace(/[^A-Z]/g, "");
+    const last = parts[parts.length - 1].replace(/[^A-Z]/g, "");
+    if (prev === "COUNTY" && (last === "ROAD" || last === "RD")) return "CR";
+  }
   for (let i = parts.length - 1; i >= 0; i--) {
     const key = parts[i].replace(/[^A-Z]/g, "");
     if (SUFFIX_TO_GROUP.has(key)) return key;
@@ -258,7 +262,7 @@ function streetLine(number: string | null, dir: string | null, name: string, suf
  * Directions and suffixes are shortened (South → S, Southeast → SE, Avenue → Ave)
  * because stored rows are usually abbreviated. A trailing quadrant is left off this
  * primary line; `permitAddressQueries` also tries it in front of the street.
- * Cir/Circle/CR stays unsuffixed so all three match.
+ * Cir/Circle stays unsuffixed so both match. County Road keeps the CR suffix.
  * ZIP is returned for display only; sending it as zip_code ANDs away rows that omit it.
  */
 export function toPermitStackAddress(parsed: ParsedAddress): { address: string; city?: string; zip?: string } {
@@ -325,6 +329,43 @@ export function permitAddressQueries(parsed: ParsedAddress): string[] {
   return lines;
 }
 
+/** Paid PermitStack searches per address. Best variants are chosen first. */
+export const PERMITSTACK_SEARCH_CAP = 2;
+
+/**
+ * The few PermitStack address strings worth paying for.
+ * A suffixed line without a quadrant comes first (rows that omit the compass).
+ * An abbreviated quadrant in front of that suffix is next, so
+ * "141 Browning Circle Southeast" pays for "141 Browning Cir" and "141 SE Browning Cir".
+ * Spelled-out quadrants and extra fallbacks wait, and the list never grows past the cap.
+ */
+export function selectPermitStackQueries(parsed: ParsedAddress, lines: string[]): string[] {
+  const picked: string[] = [];
+  const add = (line: string | undefined) => {
+    if (!line || picked.length >= PERMITSTACK_SEARCH_CAP) return;
+    if (picked.some((item) => item.toLowerCase() === line.toLowerCase())) return;
+    picked.push(line);
+  };
+  const primary = toPermitStackAddress(parsed).address;
+  add(lines.find((line) => line.toLowerCase() === primary.toLowerCase()) ?? lines[0]);
+  const dirs = [parsed.preDirectional, parsed.postDirectional].filter((dir): dir is string => !!dir);
+  const hasAbbr = (line: string) => dirs.some((dir) => new RegExp(`(?:^|\\s)${dir}(?:\\s|$)`, "i").test(line));
+  const hasSpelled = (line: string) => dirs.some((dir) => {
+    const full = compassFull(dir);
+    return !!full && new RegExp(`\\b${full}\\b`, "i").test(line);
+  });
+  const suffix = shortSuffix(parsed.suffix);
+  const hasSuffix = (line: string) => !suffix || new RegExp(`\\b${suffix}\\b`, "i").test(line);
+  const first = picked[0] ?? "";
+  if (dirs.length && !hasAbbr(first)) {
+    add(lines.find((line) => hasAbbr(line) && hasSuffix(line) && !hasSpelled(line)) ?? lines.find((line) => hasAbbr(line) && !hasSpelled(line)));
+  } else if (dirs.length) {
+    add(lines.find((line) => !hasAbbr(line) && !hasSpelled(line) && line.toLowerCase() !== first.toLowerCase()));
+  }
+  for (const line of lines) add(line);
+  return picked;
+}
+
 /**
  * A shorter address that is still a substring of both "S CENTRAL AVE" and
  * "SOUTH CENTRAL AVENUE". Used only after the abbreviated query misses.
@@ -362,7 +403,10 @@ function rowQuadrants(parts: string[]): string[] {
 }
 
 /**
- * Same house and street name. Equivalent suffixes (Dr/Drive, Cir/Circle/CR) match.
+ * Same house and street name. Equivalent suffixes (Dr/Drive, Cir/Circle/CIRCL) match.
+ * County Road matches CR. Circle does not match CR.
+ * The street name has to be the whole name: Oak is not Oak Ridge, and White is not White Dove.
+ * WhiteDove still matches White Dove.
  * A direction before or after the suffix still matches, including when the query
  * named that quadrant and the row omitted it. A different quadrant does not.
  * A bare street that names a different permitting city is not this quadrant:
@@ -381,9 +425,8 @@ export function permitAddressMatches(
   if (!rowTokens.length) return false;
   const rowNumber = /^\d+[A-Z]?$/.test(rowTokens[0]) ? rowTokens[0] : null;
   if (parsed.number && rowNumber !== parsed.number.toUpperCase()) return false;
-  const nameTokens = canonDirections(tokens(parsed.streetName));
   const resolvedCity = hardCity(parsed.city);
-  if (!containsSequence(canonDirections(rowTokens), nameTokens) && !streetNamesMatch(line, nameTokens.join(" "))) return false;
+  if (!sameStreetCore(line, parsed.streetName)) return false;
   const expected = [...new Set([parsed.preDirectional, parsed.postDirectional].filter((dir): dir is string => !!dir))];
   const rowDirs = rowQuadrants(rowTokens);
   if (expected.length && rowDirs.some((dir) => !expected.includes(dir))) return false;
@@ -412,6 +455,65 @@ const DIR_FULL: Record<string, string> = {
 
 function canonDirections(parts: string[]): string[] {
   return parts.map((part) => DIR_FULL[part] ?? compassAbbrev(part) ?? part);
+}
+
+function compactName(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+/** "CR 540" and "County Road 540" share one name. A County Road suffix was already peeled off. */
+function canonCountyRoadName(words: string[]): string[] {
+  const upper = words.map((word) => word.toUpperCase());
+  if (upper[0] === "CR") return ["COUNTYROAD", ...upper.slice(1)];
+  if (upper[0] === "COUNTY" && (upper[1] === "ROAD" || upper[1] === "RD")) return ["COUNTYROAD", ...upper.slice(2)];
+  return upper;
+}
+
+/** House number, edge compass words, suffix, and a trailing unit are not the street name. */
+function coreNameTokens(parts: string[]): string[] {
+  let body = parts[0] && /^\d+[A-Z]?$/.test(parts[0]) ? parts.slice(1) : parts.slice();
+  const unitAt = body.findIndex((token) => UNIT_TOKENS.has(token) || token.startsWith("#"));
+  if (unitAt > 0) body = body.slice(0, unitAt);
+  let guard = 0;
+  while (body.length > 1 && guard++ < 6) {
+    const last = body[body.length - 1];
+    const prev = body.length >= 2 ? body[body.length - 2] : "";
+    if (letters(prev) === "COUNTY" && (letters(last) === "ROAD" || letters(last) === "RD")) {
+      body = body.slice(0, -2);
+      continue;
+    }
+    if ((isSuffixWord(last) || compassAbbrev(last)) && body.slice(0, -1).some((word) => letters(word) && !isSuffixWord(word))) {
+      body = body.slice(0, -1);
+      continue;
+    }
+    if (compassAbbrev(body[0]) && body.slice(1).some((word) => letters(word) && !compassAbbrev(word) && !isSuffixWord(word))) {
+      body = body.slice(1);
+      continue;
+    }
+    break;
+  }
+  return canonCountyRoadName(body);
+}
+
+function nameForms(words: string[]): Set<string> {
+  const forms = new Set<string>();
+  if (!words.length) return forms;
+  forms.add(compactName(words.join(" ")));
+  for (const form of streetNameForms(words.join(" "))) forms.add(compactName(form));
+  return forms;
+}
+
+/**
+ * The whole street name, not a prefix of a longer one.
+ * Oak does not match Oak Ridge. White does not match White Dove.
+ * WhiteDove matches White Dove. CR 540 matches County Road 540.
+ */
+function sameStreetCore(line: string, streetName: string): boolean {
+  const row = nameForms(coreNameTokens(canonDirections(tokens(line))));
+  const query = nameForms(coreNameTokens(canonDirections(tokens(streetName))));
+  if (!row.size || !query.size) return false;
+  for (const form of query) if (row.has(form)) return true;
+  return false;
 }
 
 const KNOWN_CITY_NORMS = [...CITY_SUGGESTIONS]
@@ -523,4 +625,48 @@ export function splitStreetUnit(line: string): { street: string; unitType: strin
   const match = line.trim().match(/^(.*?)(?:\s+)(APT|APARTMENT|UNIT|STE|SUITE)\.?\s+([A-Z0-9-]+)\s*$/i);
   if (!match) return { street: line.trim(), unitType: null, unitNumber: null };
   return { street: match[1].trim(), unitType: UNIT_LABEL[match[2].toUpperCase()] ?? "Unit", unitNumber: match[3] };
+}
+
+/** "4", "#4", and "04" are one unit. Letters stay ("4B", "A"). */
+export function normalizeUnitNumber(value: string | null | undefined): string | null {
+  if (!value?.trim()) return null;
+  const cleaned = value.toUpperCase().replace(/[^A-Z0-9]/g, "").replace(/^0+(?=\d)/, "");
+  return cleaned || null;
+}
+
+export function permitUnitNumber(permit: { address?: string | null; unitNumber?: string | null }): string | null {
+  return normalizeUnitNumber(permit.unitNumber) ?? normalizeUnitNumber(splitStreetUnit(permit.address ?? "").unitNumber);
+}
+
+function unitStreetKey(address: string | null | undefined): string {
+  const split = splitStreetUnit(address ?? "");
+  return split.street.toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+/**
+ * Keep only the requested unit.
+ * A row that names a different unit is dropped.
+ * A row that names no unit is kept only when no row at that same street names
+ * any unit. Once any row names a unit, the address is treated as multi-unit
+ * and unlabeled rows are left out, so another apartment is not shown as this
+ * one. Building-wide permits that omit the unit are hidden in that case.
+ * When the file never records units, the unlabeled rows are all that exist
+ * and they stay.
+ */
+export function filterPermitsByUnit<T extends { address?: string | null; unitNumber?: string | null }>(
+  permits: T[],
+  unitNumber: string | null | undefined,
+): T[] {
+  const wanted = normalizeUnitNumber(unitNumber);
+  if (!wanted) return permits;
+  const rows = permits.map((permit) => ({
+    permit,
+    unit: permitUnitNumber(permit),
+    street: unitStreetKey(permit.address),
+  }));
+  const streetsWithUnits = new Set(rows.filter((row) => row.unit).map((row) => row.street));
+  return rows.filter((row) => {
+    if (row.unit) return row.unit === wanted;
+    return !streetsWithUnits.has(row.street);
+  }).map((row) => row.permit);
 }

@@ -44,6 +44,8 @@ export interface StreetViewQuery {
   address: string;
   lat?: number | null;
   lng?: number | null;
+  /** Signed address selection. Required by /api/streetview. */
+  sel?: string | null;
 }
 
 export interface StreetViewPreview {
@@ -104,7 +106,29 @@ export function streetViewImageSrc(query: StreetViewQuery): string {
     params.set("lat", String(coords.lat));
     params.set("lng", String(coords.lng));
   }
+  if (query.sel) params.set("sel", query.sel);
   return `/api/streetview?${params.toString()}`;
+}
+
+/**
+ * The photo is only for the address the visitor just selected.
+ * The signed street has to be the start of `address`. Coordinates, when sent,
+ * have to be the ones stored on that same selection.
+ */
+export function streetViewRequestAllowed(
+  selection: { street: string; lat?: number; lng?: number },
+  address: string,
+  lat: number | null,
+  lng: number | null,
+): boolean {
+  const street = selection.street.trim().toLowerCase().replace(/\s+/g, " ");
+  const given = address.trim().toLowerCase().replace(/\s+/g, " ");
+  if (!street || !given.startsWith(street)) return false;
+  const next = given.charAt(street.length);
+  if (next && next !== "," && next !== " ") return false;
+  if (lat == null && lng == null) return true;
+  if (typeof selection.lat !== "number" || typeof selection.lng !== "number" || lat == null || lng == null) return false;
+  return Math.abs(selection.lat - lat) < 1e-4 && Math.abs(selection.lng - lng) < 1e-4;
 }
 
 function validCoords(lat?: number | null, lng?: number | null): { lat: number; lng: number } | null {

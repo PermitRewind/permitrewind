@@ -10,8 +10,19 @@ export function fmtLabel(s?: string | null) {
 export function fmtMoney(n?: number | null) {
   return n == null ? "—" : n.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
 }
-export function bestDate(p: { dateIssued: string | null; dateFiled: string | null }) {
-  return p.dateIssued ?? p.dateFiled;
+export function bestDate(p: { dateIssued?: string | null; dateFiled?: string | null; dateRecorded?: string | null }) {
+  return p.dateIssued ?? p.dateRecorded ?? p.dateFiled ?? null;
+}
+
+/**
+ * The date to print in a results row. A county row that only has a record
+ * date is labeled "Record date", not an issue date.
+ */
+export function datedPermitLine(p: { dateIssued?: string | null; dateFiled?: string | null; dateRecorded?: string | null }): string {
+  if (p.dateIssued) return fmtDate(p.dateIssued);
+  if (p.dateRecorded) return `Record date ${fmtDate(p.dateRecorded)}`;
+  if (p.dateFiled) return fmtDate(p.dateFiled);
+  return "—";
 }
 export function statusColor(s?: string | null) {
   switch ((s ?? "").toLowerCase()) {
@@ -23,8 +34,8 @@ export function statusColor(s?: string | null) {
   }
 }
 
-/** Permit Issue Date: issued date, else the record/filed date. */
-export const issueDate = (p: { dateIssued: string | null; dateFiled: string | null }) => p.dateIssued ?? p.dateFiled;
+/** Permit issue date when the source recorded one. A record-only county date stays off this field. */
+export const issueDate = (p: { dateIssued?: string | null }) => p.dateIssued ?? null;
 /** Permit Final Date (finaled / completed). */
 export const finalDate = (p: { dateCompleted: string | null }) => p.dateCompleted;
 

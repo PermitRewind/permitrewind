@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { NextRequest } from "next/server";
 import { GET } from "../app/api/streetview/route";
-import { readAddressSelection } from "./address-selection";
+import { readAddressSelection, signAddressSelection } from "./address-selection";
 import { suggestionFromNominatim } from "./address-suggest";
 import {
   loadStreetView,
@@ -14,6 +14,25 @@ import {
 
 const KEY = "test-street-key";
 const ADDRESS = "10 Main Street, Lakeland, FL 33801";
+
+function signedStreetViewUrl(address = ADDRESS, coords?: { lat: number; lng: number }): string {
+  const street = address.split(",")[0].trim();
+  const token = signAddressSelection({
+    label: street,
+    street,
+    city: "Lakeland",
+    state: "FL",
+    zip: "33801",
+    lat: coords?.lat,
+    lng: coords?.lng,
+  });
+  const params = new URLSearchParams({ address, sel: token });
+  if (coords) {
+    params.set("lat", String(coords.lat));
+    params.set("lng", String(coords.lng));
+  }
+  return `http://localhost/api/streetview?${params}`;
+}
 const JPEG = Uint8Array.from([255, 216, 255, 217]);
 
 function asUrl(input: RequestInfo | URL): URL {
@@ -152,7 +171,7 @@ test("GET /api/streetview returns an image only after metadata OK", { concurrenc
     return imageResponse();
   }) as typeof fetch;
   try {
-    const res = await GET(new NextRequest(`http://localhost/api/streetview?address=${encodeURIComponent(ADDRESS)}`));
+    const res = await GET(new NextRequest(signedStreetViewUrl()));
     assert.equal(res.status, 200);
     assert.match(res.headers.get("content-type") ?? "", /^image\/jpeg/);
     assert.equal(res.headers.get("x-street-view-cache"), "miss");
@@ -162,7 +181,7 @@ test("GET /api/streetview returns an image only after metadata OK", { concurrenc
     assert.equal([...res.headers].join("\n").includes(KEY), false);
     assert.deepEqual(paths, ["/maps/api/streetview/metadata", "/maps/api/streetview"]);
 
-    const cached = await GET(new NextRequest(`http://localhost/api/streetview?address=${encodeURIComponent(ADDRESS)}`));
+    const cached = await GET(new NextRequest(signedStreetViewUrl()));
     assert.equal(cached.status, 200);
     assert.equal(cached.headers.get("x-street-view-cache"), "hit");
     assert.equal(paths.length, 2);
@@ -186,7 +205,7 @@ test("GET /api/streetview is a non-image fallback when metadata is not OK", { co
     return jsonResponse({ status: "ZERO_RESULTS" });
   }) as typeof fetch;
   try {
-    const res = await GET(new NextRequest(`http://localhost/api/streetview?address=${encodeURIComponent(ADDRESS)}`));
+    const res = await GET(new NextRequest(signedStreetViewUrl()));
     assert.equal(res.status, 404);
     assert.match(res.headers.get("content-type") ?? "", /application\/json/);
     const body = await res.json();
@@ -213,12 +232,17 @@ test("GET /api/streetview does not call Google when the key is missing", { concu
     throw new Error("Google should not be called");
   }) as typeof fetch;
   try {
-    const res = await GET(new NextRequest(`http://localhost/api/streetview?address=${encodeURIComponent(ADDRESS)}&lat=28.03&lng=-81.95`));
+    const res = await GET(new NextRequest(signedStreetViewUrl(ADDRESS, { lat: 28.03, lng: -81.95 })));
     assert.equal(res.status, 404);
     assert.match(res.headers.get("content-type") ?? "", /application\/json/);
     const body = await res.json();
     assert.equal(body.message, "No street view available");
     assert.equal(body.reason, "missing_key");
+    assert.equal(calls, 0);
+    const unsigned = await GET(new NextRequest(`http://localhost/api/streetview?address=${encodeURIComponent(ADDRESS)}`));
+    assert.equal(unsigned.status, 403);
+    const unsignedBody = await unsigned.json();
+    assert.equal(unsignedBody.reason, "unauthorized");
     assert.equal(calls, 0);
   } finally {
     globalThis.fetch = original;

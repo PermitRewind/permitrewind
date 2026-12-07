@@ -4,24 +4,26 @@ import test from "node:test";
 import { NextRequest } from "next/server";
 import { GET } from "../app/api/address-suggest/route";
 import { GET as searchGET } from "../app/api/search/route";
-import { addressStreetForms, cityPreference, hardCity, parseAddressQuery, permitAddressMatches, permitAddressQueries, selectPermitsByCity, shownPermitCity, suffixEquivalents, toPermitStackAddress } from "./address";
+import { addressStreetForms, cityPreference, filterPermitsByUnit, hardCity, parseAddressQuery, permitAddressMatches, permitAddressQueries, selectPermitStackQueries, selectPermitsByCity, shownPermitCity, suffixEquivalents, toPermitStackAddress } from "./address";
 import { addedStreetTypeKind, isAddressSearchEnabled, mergeAddressSuggestResponse, reduceComboboxKey } from "./address-combobox";
 import { abbreviateAddress, ADDRESS_SUGGEST_DEBOUNCE_MS, ADDRESS_SUGGEST_LIMIT, ADDRESS_SUGGEST_MIN_CHARS, STREET_TYPE_FALLBACK_CAP, addressQueryVariants, canonicalAddressCase, correctFuzzyCity, expandAddress, highlightAddressLabel, intendedCity, sameAddressCase, stemStreetTokens, stemTrailingS, streetNameForms, streetNamesMatch } from "./address-normalize";
 import { CITY_SUGGESTIONS } from "./jurisdictions";
-import { evaluateAddressSubmission, signAddressSelection } from "./address-selection";
+import { ADDRESS_SELECTION_TTL_MS, evaluateAddressSubmission, readAddressSelection, signAddressSelection } from "./address-selection";
 import { FLORIDA_VIEWBOX, nominatimQueryPlan, rankAddressSuggestions, resetAddressSuggestState, suggestFloridaAddresses, suggestionFromNominatim, suggestionQueryPlan } from "./address-suggest";
 import { permitLocationLines, resultsDisplayCity, resultsPlaceLabel } from "./format";
 import { parseAddress } from "./providers/polk-accela";
+import { paStoredStreetMatches } from "./providers/polk-pa";
 import { mailingCityFromZippopotam } from "./zip-locality";
 
 test("parses 3533 Sam Allen Oaks Cir Plant City and suffix variants", () => {
-  for (const q of ["3533 Sam Allen Oaks Cir Plant City", "3533 Sam Allen Oaks Circle, Plant City, FL 33563", "3533 Sam Allen Oaks CR Plant City"]) {
+  for (const q of ["3533 Sam Allen Oaks Cir Plant City", "3533 Sam Allen Oaks Circle, Plant City, FL 33563"]) {
     const parsed = parseAddressQuery(q);
     assert.equal(parsed.number, "3533");
     assert.equal(parsed.streetName, "Sam Allen Oaks");
     assert.ok(parsed.suffix && suffixEquivalents(parsed.suffix).includes("CIR"));
     assert.ok(suffixEquivalents(parsed.suffix).includes("CIRCLE"));
-    assert.ok(suffixEquivalents(parsed.suffix).includes("CR"));
+    assert.ok(suffixEquivalents(parsed.suffix).includes("CIRCL"));
+    assert.equal(suffixEquivalents(parsed.suffix).includes("CR"), false);
     assert.equal(parsed.city, "Plant City");
     const built = toPermitStackAddress(parsed);
     assert.equal(built.address, "3533 Sam Allen Oaks");
@@ -29,6 +31,12 @@ test("parses 3533 Sam Allen Oaks Cir Plant City and suffix variants", () => {
     if (q.includes("33563")) assert.equal(built.zip, "33563");
     else assert.equal(built.zip, undefined);
   }
+  const countyRoad = parseAddressQuery("3533 Sam Allen Oaks CR Plant City");
+  assert.equal(countyRoad.streetName, "Sam Allen Oaks");
+  assert.equal(countyRoad.suffix, "CR");
+  assert.equal(suffixEquivalents(countyRoad.suffix).includes("CIR"), false);
+  assert.equal(toPermitStackAddress(countyRoad).address, "3533 Sam Allen Oaks Cr");
+  assert.equal(parseAddressQuery("3533 Sam Allen Oaks County Road").suffix, "CR");
   const dove = parseAddressQuery("19156 Dove Creek Dr");
   assert.equal(toPermitStackAddress(dove).address, "19156 Dove Creek Dr");
   assert.equal(dove.city, null);
@@ -71,9 +79,11 @@ test("suffix fallback keeps the four Sam Allen Oaks rows and drops Boulevard", (
     { address: "3533 SAM ALLEN OAKS CIR", city: "PLANT CITY" },
     { address: "3533 SAM ALLEN OAKS CIRCLE", city: "PLANT CITY" },
     { address: "3533 SAM ALLEN OAKS CIR", city: "PLANT CITY" },
-    { address: "3533 SAM ALLEN OAKS CR", city: "PLANT CITY" },
+    { address: "3533 SAM ALLEN OAKS CIRCL", city: "PLANT CITY" },
   ];
   assert.equal(keep.every((row) => permitAddressMatches(parsed, row)), true);
+  assert.equal(permitAddressMatches(parsed, { address: "3533 SAM ALLEN OAKS CR", city: "PLANT CITY" }), false);
+  assert.equal(permitAddressMatches(parseAddressQuery("3533 Sam Allen Oaks County Road"), { address: "3533 SAM ALLEN OAKS CR", city: "PLANT CITY" }), true);
   assert.equal(permitAddressMatches(parsed, { address: "3533 SAM ALLEN OAKS BLVD", city: "PLANT CITY" }), false);
   assert.equal(permitAddressMatches(parsed, { address: "3534 SAM ALLEN OAKS CIR", city: "PLANT CITY" }), false);
 });
@@ -121,6 +131,11 @@ test("a compass quadrant before or after the street searches and matches with or
     assert.ok(plan.includes("141 SE Browning Cir"));
     assert.ok(plan.includes("141 Southeast Browning Cir"));
     assert.equal(plan.some((line) => /circle southeast/i.test(line)), false);
+    const paid = selectPermitStackQueries(parsed, plan);
+    assert.ok(paid.length <= 2, q);
+    if (!parsed.preDirectional && parsed.postDirectional === "SE") {
+      assert.deepEqual(paid, ["141 Browning", "141 SE Browning Cir"], q);
+    }
     assert.equal(keep.every((row) => permitAddressMatches(parsed, row)), true);
     assert.equal(permitAddressMatches(parsed, { address: "141 NE BROWNING CIR", city: "Winter Haven" }), false);
     assert.equal(permitAddressMatches(parsed, { address: "141 BROWNING DR", city: "Winter Haven" }), false);
@@ -424,6 +439,11 @@ test("pasted address is rejected before PermitStack and a signed selection is ac
   assert.equal(evaluateAddressSubmission(sample.label, `${token}tampered`).ok, false);
   assert.equal(evaluateAddressSubmission("19156 Dove Creek Dr", token).ok, false);
   assert.equal(evaluateAddressSubmission("Main Street", token).ok, false);
+  assert.equal(ADDRESS_SELECTION_TTL_MS, 30 * 24 * 60 * 60 * 1000);
+  const issuedAt = Date.parse("2026-01-01T00:00:00Z");
+  const monthToken = signAddressSelection(sample, issuedAt);
+  assert.equal(readAddressSelection(monthToken, issuedAt + 29 * 24 * 60 * 60 * 1000)?.street, sample.street);
+  assert.equal(readAddressSelection(monthToken, issuedAt + 31 * 24 * 60 * 60 * 1000), null);
   const expired = signAddressSelection({ ...sample, exp: Date.now() - 1000 });
   assert.equal(evaluateAddressSubmission(sample.street, expired).ok, false);
   assert.equal(evaluateAddressSubmission(sample.street, token).ok, true);
@@ -648,6 +668,16 @@ test("compound street names match with or without a space", () => {
   assert.equal(streetNamesMatch("Creek Side", "Creekside"), true);
   assert.equal(streetNamesMatch("whitedove", "White Dove"), true);
   assert.equal(streetNamesMatch("White Dove", "White Dover"), false);
+  assert.equal(streetNamesMatch("Oak", "Oak Ridge"), false);
+  assert.equal(streetNamesMatch("White", "White Dove"), false);
+  assert.equal(streetNamesMatch("WhiteDove", "White Dove"), true);
+  assert.equal(permitAddressMatches(parseAddressQuery("10 Oak Dr"), { address: "10 OAK RIDGE DR" }), false);
+  assert.equal(permitAddressMatches(parseAddressQuery("10 White Dr"), { address: "10 WHITE DOVE DR" }), false);
+  assert.equal(permitAddressMatches(parseAddressQuery("10 WhiteDove Dr"), { address: "10 WHITE DOVE DR" }), true);
+  assert.equal(paStoredStreetMatches("OAK RIDGE", "OAK"), false);
+  assert.equal(paStoredStreetMatches("WHITE DOVE", "WHITE"), false);
+  assert.equal(paStoredStreetMatches("WHITEDOVE", "WHITE DOVE"), true);
+  assert.equal(paStoredStreetMatches("OAK RIDGE", "OAK RIDGE"), true);
   assert.equal(streetNamesMatch("Sam Allen", "Samantha"), false);
   assert.deepEqual(streetNameForms("WhiteDove").map((form) => form.toLowerCase().replace(/\s+/g, "")), ["whitedove", "whitedove"]);
   assert.ok(streetNameForms("White Dove").some((form) => form.replace(/\s+/g, "").toLowerCase() === "whitedove"));
@@ -1441,7 +1471,11 @@ test("compass points and street types match across case, abbreviation, and place
     assert.equal(sameAddressCase(`10 Oak ${abbr}`, `10 Oak ${full}`), true, full);
     assert.equal(sameAddressCase(`10 Oak ${abbr.toUpperCase()}`, `10 oak ${full.toLowerCase()}`), true, full);
   }
-  assert.equal(sameAddressCase("3533 Sam Allen Oaks CR", "3533 Sam Allen Oaks Circle"), true);
+  assert.equal(sameAddressCase("3533 Sam Allen Oaks CR", "3533 Sam Allen Oaks Circle"), false);
+  assert.equal(sameAddressCase("3533 Sam Allen Oaks CR", "3533 Sam Allen Oaks County Road"), true);
+  assert.equal(sameAddressCase("10 Oak CIRCL", "10 Oak Circle"), true);
+  assert.equal(sameAddressCase("10 Oak Cir", "10 Oak CR"), false);
+  assert.equal(sameAddressCase("10 CR 540", "10 County Road 540"), true);
   assert.equal(sameAddressCase("10 Oak St", "10 Oak Dr"), false);
   assert.equal(sameAddressCase("10 Oak Circle", "10 Oak Court"), false);
   assert.equal(sameAddressCase("141 Browning Circle Southeast", "141 BROWNING CIR SE"), true);
@@ -1750,6 +1784,19 @@ test("compass points and street types match across case, abbreviation, and place
   } finally {
     globalThis.fetch = original;
   }
+});
+
+test("a requested unit keeps that apartment and drops other units", () => {
+  const rows = [
+    { address: "10 Main St", unitNumber: "2" },
+    { address: "10 Main St", unitNumber: "4" },
+    { address: "10 Main St", unitNumber: null },
+    { address: "10 Main St Apt 2", unitNumber: null },
+    { address: "12 Main St", unitNumber: null },
+  ];
+  assert.deepEqual(filterPermitsByUnit(rows, "#02").map((row) => row.address), ["10 Main St", "10 Main St Apt 2", "12 Main St"]);
+  assert.deepEqual(filterPermitsByUnit([{ address: "9 Oak St", unitNumber: null }], "3").map((row) => row.address), ["9 Oak St"]);
+  assert.equal(filterPermitsByUnit(rows, "").length, rows.length);
 });
 
 test("suggest route source does not read the PermitStack key", () => {

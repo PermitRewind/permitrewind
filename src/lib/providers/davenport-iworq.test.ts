@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { sourceAttribution } from "../format";
 import { CompositeProvider } from "./composite";
 import {
-  DAVENPORT_CAPTCHA_NOTICE,
+  DAVENPORT_NOT_COVERED,
   DavenportIworqProvider,
   davenportAddressQuery,
   davenportPermitQuery,
@@ -77,88 +76,9 @@ test("Davenport search runs only when the city or address says Davenport", () =>
   assert.equal(new DavenportIworqProvider().appliesTo({ mode: "address", q: "1832 Buckeye Road", city: "Davenport" }), true);
 });
 
-test("selected Davenport address search uses a captcha token, then the open detail page", async () => {
-  const urls: string[] = [];
-  let solves = 0;
-  // 4100 Main is not in the harvest cache, so this exercises the live captcha path.
-  const liveList = listHtml.replaceAll("1832 BUCKEYE RD", "4100 MAIN ST").replaceAll("1832 Buckeye", "4100 Main");
-  const provider = new DavenportIworqProvider({
-    solve: async () => {
-      solves += 1;
-      return "test-token";
-    },
-    fetchImpl: (async (input: RequestInfo | URL) => {
-      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
-      urls.push(url.toString());
-      if (url.pathname.endsWith("/15350875")) {
-        return new Response(detailHtml, { status: 200, headers: { "Content-Type": "text/html" } });
-      }
-      assert.equal(url.searchParams.get("searchField"), "text6");
-      assert.equal(url.searchParams.get("search"), "4100 Main");
-      if (urls.length === 1) assert.equal(url.searchParams.get("g-recaptcha-response"), "test-token");
-      return new Response(liveList, {
-        status: 200,
-        headers: { "Content-Type": "text/html", "set-cookie": "iworq_api_session=abc; Path=/; HttpOnly" },
-      });
-    }) as typeof fetch,
-  });
-
-  const result = await provider.search({ mode: "address", q: "4100 Main Street", city: "Davenport", state: "FL", zip: "33837", county: "Polk" });
-  assert.equal(solves, 1);
-  assert.equal(result.permits.length, 1);
-  const permit = result.permits[0];
-  assert.equal(permit.permitNumber, "210405");
-  assert.equal(permit.id, "davenport-iworq:15350875");
-  assert.equal(permit.dateFiled, "2021-04-29");
-  assert.equal(permit.dateIssued, "2021-06-25");
-  assert.equal(permit.dateCompleted, "2022-04-18");
-  assert.notEqual(permit.dateIssued, permit.dateFiled);
-  assert.equal(permit.status, "Finaled");
-  assert.equal(permit.estimatedValue, 402839);
-  assert.equal(permit.feeAmount, 15658.49);
-  assert.equal(permit.contractorName, "D R HORTON, INC.");
-  assert.equal(permit.address, "1832 BUCKEYE RD");
-  assert.equal(permit.city, "Davenport");
-  assert.equal(permit.county, "Polk");
-  assert.equal(permit.sourceUrl, "https://portal.iworq.net/DAVENPORT/permit/600/15350875");
-  assert.equal(sourceAttribution(permit), "City of Davenport · city only");
-  assert.equal(urls.some((url) => url.includes("zip")), false);
-
-  const again = await provider.search({ mode: "address", q: "4100 Main Street", city: "Davenport" });
-  assert.equal(solves, 1);
-  assert.equal(again.permits[0]?.permitNumber, "210405");
-  assert.match(urls.at(-2) ?? "", /iworq/);
-  const secondSearch = urls.filter((url) => url.includes("searchField=text6"));
-  assert.equal(secondSearch.length, 2);
-  assert.equal(new URL(secondSearch[1]).searchParams.get("g-recaptcha-response"), null);
-});
-
-test("a cached session that the portal rejects is solved once and still returns the house", async () => {
-  let searches = 0;
-  const liveList = listHtml.replaceAll("1832 BUCKEYE RD", "4100 MAIN ST");
-  const provider = new DavenportIworqProvider({
-    solve: async () => "test-token",
-    fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
-      if (url.pathname.endsWith("/15350875")) return new Response(detailHtml, { status: 200 });
-      searches += 1;
-      const cookie = new Headers(init?.headers).get("cookie");
-      if (cookie && !url.searchParams.get("g-recaptcha-response")) {
-        return new Response("", { status: 302, headers: { location: "https://portal.iworq.net/DAVENPORT/permits/600" } });
-      }
-      return new Response(liveList, { status: 200, headers: { "set-cookie": "iworq_api_session=abc; Path=/" } });
-    }) as typeof fetch,
-  });
-  await provider.search({ mode: "address", q: "4100 Main Street", city: "Davenport" });
-  const second = await provider.search({ mode: "address", q: "4100 Main Street", city: "Davenport" });
-  assert.equal(second.permits[0]?.dateIssued, "2021-06-25");
-  assert.ok(searches >= 3);
-});
-
-test("without a captcha solver the harvest cache still returns Buckeye and a miss does not call the portal", async () => {
+test("a visitor search uses the harvest and never calls the portal or a captcha solver", async () => {
   let calls = 0;
   const provider = new DavenportIworqProvider({
-    solve: async () => null,
     fetchImpl: (async () => {
       calls += 1;
       throw new Error("portal should not be called");
@@ -172,8 +92,8 @@ test("without a captcha solver the harvest cache still returns Buckeye and a mis
   const missed = await provider.search({ mode: "address", q: "4100 Main Street", city: "Davenport" });
   assert.equal(calls, 0);
   assert.deepEqual(missed.permits, []);
-  assert.match(missed.notices.join(" "), /DAVENPORT_CAPTCHA_API_KEY/);
-  assert.equal(missed.notices[0], DAVENPORT_CAPTCHA_NOTICE);
+  assert.equal(missed.notices[0], DAVENPORT_NOT_COVERED);
+  assert.match(missed.notices.join(" "), /aren't covered yet/);
 });
 
 test("detail lookup by internal id does not need a captcha token", async () => {
@@ -187,9 +107,6 @@ test("detail lookup by internal id does not need a captcha token", async () => {
   assert.equal(cached?.dateCompleted, "2022-04-18");
 
   const provider = new DavenportIworqProvider({
-    solve: async () => {
-      throw new Error("detail pages are not captcha gated");
-    },
     fetchImpl: (async (input: RequestInfo | URL) => {
       const url = String(input);
       assert.match(url, /\/DAVENPORT\/permit\/600\/999001$/);
@@ -203,25 +120,18 @@ test("detail lookup by internal id does not need a captcha token", async () => {
   assert.equal(permit?.dateCompleted, "2022-04-18");
 });
 
-test("another house on the same street is not kept", async () => {
-  const extra = listHtml.replaceAll("1832 BUCKEYE RD", "4100 MAIN ST").replace(
-    "</tbody>",
-    `<tr>
-      <th data-label="Permit #" data-route="https://portal.iworq.net/DAVENPORT/permit/600/99"><a href="https://portal.iworq.net/DAVENPORT/permit/600/99">999999</a></th>
-      <td data-label="Site Address">4104 MAIN ST</td>
-      <td data-label="Permit Status">Issued</td>
-    </tr></tbody>`,
-  );
+test("an address that is not in the harvest is not filled in from the portal", async () => {
+  let calls = 0;
   const provider = new DavenportIworqProvider({
-    solve: async () => "test-token",
-    fetchImpl: (async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes("/15350875")) return new Response(detailHtml, { status: 200 });
-      return new Response(extra, { status: 200 });
+    fetchImpl: (async () => {
+      calls += 1;
+      return new Response(listHtml, { status: 200 });
     }) as typeof fetch,
   });
   const result = await provider.search({ mode: "address", q: "4100 Main Street", city: "Davenport" });
-  assert.deepEqual(result.permits.map((p) => p.permitNumber), ["210405"]);
+  assert.equal(calls, 0);
+  assert.deepEqual(result.permits, []);
+  assert.equal(result.notices[0], DAVENPORT_NOT_COVERED);
 });
 
 test("Tampa does not call Davenport, and a Davenport city search does", async () => {

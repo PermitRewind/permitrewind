@@ -1,6 +1,8 @@
 {
  "source": "Polk County Property Appraiser ftp_permit",
  "built": "2026-11-03",
+ "asOf": "2026-12-05",
+ "asOfBasis": "Newest issue, final, or certificate-of-occupancy date in the address shards (addr-*.json.gz) that is not after 2026-12-07. Impossible future years such as 2091 were ignored. The ingest built date 2026-11-03 is older than that newest record, so the site shows the newest record date. scripts/build-pa-permits.py writes asOf the same way on the next refresh.",
  "rows": 535273,
  "kept": 423757,
  "fields": [

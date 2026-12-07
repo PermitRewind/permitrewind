@@ -8,6 +8,7 @@ import { isOtherRecord, parseAddress } from "./polk-accela";
 import { AccelaExportRec, accelaShardKey } from "./polk-accela-export";
 import { parseAddressQuery, permitAddressMatches } from "../address";
 import { foldAddressCase, sameAddressCase, streetNameForms, streetNamesMatch } from "../address-normalize";
+import { countyDatasetNotes, readCountyDataset } from "../county-files";
 import { shouldMergePolkSources } from "../jurisdictions";
 
 /**
@@ -38,7 +39,8 @@ export function exportRecToPermit(r: AccelaExportRec): Permit {
     parcelId: null,
     jurisdiction: "Polk County",
     dateFiled: null,
-    dateIssued: date, // export "Date" (record date), shown as the issue date like the live grid
+    dateIssued: null,
+    dateRecorded: date, // export "Date" is the record date, not an issue date
     dateCompleted: null,
     dateExpired: expires,
     estimatedValue: null,
@@ -77,12 +79,17 @@ export class PolkAccelaExportProvider implements PermitProvider {
     return recs;
   }
 
+  private async fileNotes() {
+    return countyDatasetNotes(await readCountyDataset(this.dir, "accela"));
+  }
+
   async search(query: SearchQuery): Promise<SearchResult> {
-    if (query.mode !== "address") return { permits: [], total: 0, page: 1, perPage: 0, notices: [] };
+    const notes = await this.fileNotes();
+    if (query.mode !== "address") return { permits: [], total: 0, page: 1, perPage: 0, notices: notes.notices, freshness: notes.freshness };
     const q = query.q.trim();
     const parsed = parseAddressQuery(q);
     const { number, street } = parseAddress(q);
-    if (!street) return { permits: [], total: 0, page: 1, perPage: 0, notices: [] };
+    if (!street) return { permits: [], total: 0, page: 1, perPage: 0, notices: notes.notices, freshness: notes.freshness };
     const forms = streetNameForms(street);
     const recs = (await this.loadShard(accelaShardKey(street))).filter((r) => {
       const stored = r[12];
@@ -96,7 +103,7 @@ export class PolkAccelaExportProvider implements PermitProvider {
     });
     const matched = recs.map(exportRecToPermit).filter((permit) => permitAddressMatches(parsed, permit, query.city));
     const permits = matched.slice(0, 200);
-    return { permits, total: matched.length, page: 1, perPage: permits.length, notices: [] };
+    return { permits, total: matched.length, page: 1, perPage: permits.length, notices: notes.notices, freshness: notes.freshness };
   }
 
   async getPermit(): Promise<Permit | null> {

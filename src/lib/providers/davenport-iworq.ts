@@ -2,9 +2,7 @@ import "server-only";
 import * as cheerio from "cheerio";
 import type { PermitProvider } from "./types";
 import { parseAddress } from "./polk-accela";
-import { solveDavenportCaptcha, DAVENPORT_PORTAL_PAGE } from "./davenport-captcha";
 import { loadHarvest, lookupHarvest, toPermit } from "./davenport-harvest";
-import { foldAddressCase } from "../address-normalize";
 import { localityFromQuery, trailingKnownCity } from "../jurisdictions";
 import { Permit, ProviderError, SearchQuery, SearchResult } from "../types";
 
@@ -16,14 +14,12 @@ import { Permit, ProviderError, SearchQuery, SearchResult } from "../types";
  * Detail pages (`/DAVENPORT/permit/600/{internalId}`) are public once the id
  * is known. 1832 Buckeye Road is internal id 15350875, permit 210405.
  *
- * Address search reads data/davenport-harvest.json first. A saved browser
- * capture (1832 Buckeye Rd → permit 210405) returns with captcha disabled.
- * DAVENPORT_CAPTCHA_* is optional once that address is in the cache.
+ * Address search reads data/davenport-harvest.json only. A saved browser
+ * capture (1832 Buckeye Rd → permit 210405) is the only city row. There is
+ * no city-wide permit file. Visitor search does not call the portal and does
+ * not wait on 2captcha. A miss says Davenport city permits aren't covered yet.
  *
- * Addresses missing from the cache use a cached portal session when one is
- * still valid, and otherwise DAVENPORT_CAPTCHA_API_KEY (2captcha by default,
- * or anticaptcha). The key is never hardcoded. Without a key, a cache miss
- * returns a notice and the other providers still run.
+ * Detail pages stay public once an internal id is known.
  *
  * Refresh the cache: save search and detail HTML in a browser, then
  * `npx tsx scripts/ingest-davenport-harvest.ts <files...>` and commit the JSON.
@@ -33,11 +29,9 @@ const ORIGIN = "https://portal.iworq.net";
 const MODULE_ID = "600";
 const SOURCE = "City of Davenport";
 const UA = "Mozilla/5.0 (compatible; PermitRewind/1.0; +https://permitrewind.com)";
-const SESSION_MS = 90 * 60 * 1000;
-const DETAIL_LIMIT = 8;
 
-export const DAVENPORT_CAPTCHA_NOTICE =
-  "City of Davenport search needs DAVENPORT_CAPTCHA_API_KEY (2captcha or anticaptcha). The portal blocks address search without it. Detail pages stay public once a permit id is known.";
+export const DAVENPORT_NOT_COVERED =
+  "Davenport city permits aren't covered yet. There is no city-wide permit file in this search. The only saved city row is 1832 Buckeye Rd.";
 
 export function shouldSearchDavenport(query: { q: string; city?: string | null }): boolean {
   const city = query.city?.trim();
@@ -217,22 +211,6 @@ function blankPermit(partial: Partial<Permit> & Pick<Permit, "id">): Permit {
   };
 }
 
-function permitFromRow(row: DavenportListRow): Permit {
-  const id = row.internalId ? `davenport-iworq:${row.internalId}` : `davenport-iworq:num:${row.permitNumber}`;
-  return blankPermit({
-    id,
-    permitNumber: row.permitNumber,
-    status: row.status,
-    description: row.description,
-    address: row.address,
-    dateFiled: row.permitDate,
-    estimatedValue: row.estimatedValue,
-    contractorName: row.contractorName,
-    applicantName: row.applicantName,
-    sourceUrl: row.internalId ? davenportDetailUrl(row.internalId) : null,
-  });
-}
-
 function applyDetail(permit: Permit, detail: DavenportDetail): void {
   // List "Date" is the permit date. Issue and final come from the detail page.
   if (detail.permitDate) permit.dateFiled = detail.permitDate;
@@ -248,23 +226,12 @@ function applyDetail(permit: Permit, detail: DavenportDetail): void {
   if (detail.permitNumber) permit.permitNumber = detail.permitNumber;
 }
 
-function addressKeeps(query: string, site: string | null): boolean {
-  if (!site) return false;
-  const { number, street } = parseAddress(query);
-  const line = foldAddressCase(site);
-  if (number && !new RegExp(`^${foldAddressCase(number)}\\b`).test(line)) return false;
-  const token = street?.split(" ")[0];
-  if (token && !line.includes(foldAddressCase(token))) return false;
-  return true;
-}
-
 type FetchImpl = typeof fetch;
 
 export class DavenportIworqProvider implements PermitProvider {
   name = SOURCE;
-  private session: { cookie: string; until: number } | null = null;
 
-  constructor(private opts?: { fetchImpl?: FetchImpl; solve?: () => Promise<string | null>; timeoutMs?: number }) {}
+  constructor(private opts?: { fetchImpl?: FetchImpl; timeoutMs?: number }) {}
 
   appliesTo(query: SearchQuery): boolean {
     return shouldSearchDavenport(query);
@@ -272,11 +239,6 @@ export class DavenportIworqProvider implements PermitProvider {
 
   private fetchImpl(): FetchImpl {
     return this.opts?.fetchImpl ?? fetch;
-  }
-
-  private async solve(): Promise<string | null> {
-    if (this.opts && "solve" in this.opts) return (await this.opts.solve?.()) ?? null;
-    return solveDavenportCaptcha(this.fetchImpl());
   }
 
   private async request(url: string, cookie?: string): Promise<{ status: number; html: string; cookie: string }> {
@@ -303,22 +265,6 @@ export class DavenportIworqProvider implements PermitProvider {
     return { status: res.status, html, cookie: next.join("; ") };
   }
 
-  private searchUrl(query: SearchQuery, token?: string): string {
-    const url = new URL(DAVENPORT_PORTAL_PAGE);
-    if (query.mode === "permit") {
-      url.searchParams.set("searchField", "permitnum_id");
-      url.searchParams.set("search", davenportPermitQuery(query.q));
-    } else if (query.mode === "parcel") {
-      url.searchParams.set("searchField", "propertyparcel");
-      url.searchParams.set("search", query.q.trim());
-    } else {
-      url.searchParams.set("searchField", "text6");
-      url.searchParams.set("search", davenportAddressQuery(query.q));
-    }
-    if (token) url.searchParams.set("g-recaptcha-response", token);
-    return url.toString();
-  }
-
   /** Harvested rows for this address or permit number. Empty when the cache has no match. */
   private async fromHarvest(query: SearchQuery): Promise<Permit[]> {
     if (query.mode === "parcel") return [];
@@ -336,35 +282,7 @@ export class DavenportIworqProvider implements PermitProvider {
     if (harvested.length) {
       return { permits: harvested, total: harvested.length, page: 1, perPage: harvested.length, notices: [] };
     }
-    const empty = (notice: string): SearchResult => ({ permits: [], total: 0, page: 1, perPage: 0, notices: [notice] });
-    const cookie = this.session && this.session.until > Date.now() ? this.session.cookie : undefined;
-    let res = cookie ? await this.request(this.searchUrl(query), cookie) : null;
-    if (!res || (res.status >= 300 && res.status < 400)) {
-      const token = await this.solve();
-      if (!token) return empty(DAVENPORT_CAPTCHA_NOTICE);
-      res = await this.request(this.searchUrl(query, token), cookie);
-      if (res.status >= 300 && res.status < 400) {
-        return empty("City of Davenport portal did not accept the search. Other sources are shown.");
-      }
-    }
-    if (res.cookie) this.session = { cookie: res.cookie, until: Date.now() + SESSION_MS };
-
-    let rows = parseDavenportList(res.html);
-    if (query.mode === "address") rows = rows.filter((row) => addressKeeps(query.q, row.address));
-    const permits: Permit[] = [];
-    for (const row of rows.slice(0, DETAIL_LIMIT)) {
-      const permit = permitFromRow(row);
-      if (row.internalId) {
-        try {
-          const detail = await this.request(davenportDetailUrl(row.internalId), res.cookie);
-          if (detail.status === 200 && detail.html) applyDetail(permit, parseDavenportDetail(detail.html));
-        } catch {
-          // Keep the list row when the detail page is slow.
-        }
-      }
-      permits.push(permit);
-    }
-    return { permits, total: permits.length, page: 1, perPage: permits.length, notices: [] };
+    return { permits: [], total: 0, page: 1, perPage: 0, notices: [DAVENPORT_NOT_COVERED] };
   }
 
   async getPermit(id: string): Promise<Permit | null> {

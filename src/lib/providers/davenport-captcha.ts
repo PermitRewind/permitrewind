@@ -1,5 +1,7 @@
 /**
- * Optional invisible reCAPTCHA v2 solve for the City of Davenport iWorQ search.
+ * Optional invisible reCAPTCHA v2 solve for a manual Davenport harvest.
+ * Visitor search does not import or call this. A search must not wait on 2captcha.
+ *
  * The site key is public. The API key comes from the environment and is never hardcoded.
  * Detail pages do not use this.
  */

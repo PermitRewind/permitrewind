@@ -2,8 +2,35 @@ import { notFound } from "next/navigation";
 import Link from "next/link";
 import { getProvider } from "@/lib/providers";
 import { Permit, ProviderError } from "@/lib/types";
+import { parseAddressQuery } from "@/lib/address";
+import { signAddressSelection } from "@/lib/address-selection";
 import { bestDate, fmtDate, fmtLabel, fmtMoney, sourceAttribution, statusColor } from "@/lib/format";
 import PrintButton from "@/components/PrintButton";
+
+/** A real address search needs the same signed selection the results page checks. */
+function allPermitsHref(p: Permit): string {
+  const address = p.address?.trim() ?? "";
+  const parsed = parseAddressQuery(address);
+  if (!address || !parsed.number || !parsed.streetName) return "/";
+  const token = signAddressSelection({
+    label: address,
+    street: address,
+    city: p.city,
+    state: "FL",
+    zip: p.zip,
+    county: p.county ?? null,
+    unitType: p.unitType ?? null,
+    unitNumber: p.unitNumber ?? null,
+  });
+  const params = new URLSearchParams({ mode: "address", q: address, sel: token });
+  if (p.city) params.set("city", p.city);
+  if (p.state) params.set("state", p.state);
+  if (p.zip) params.set("zip", p.zip);
+  if (p.county) params.set("county", p.county);
+  if (p.unitType) params.set("unitType", p.unitType);
+  if (p.unitNumber) params.set("unit", p.unitNumber);
+  return `/search?${params}`;
+}
 
 export default async function PermitPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -26,12 +53,14 @@ export default async function PermitPage({ params }: { params: Promise<{ id: str
   }
   if (!p) notFound();
 
+  const dateLabel = p.dateIssued || !p.dateRecorded ? "Permit Issue Date" : "Record date";
+  const dateValue = p.dateIssued ? fmtDate(p.dateIssued) : p.dateRecorded ? fmtDate(p.dateRecorded) : fmtDate(p.dateFiled);
   const rows: [string, React.ReactNode][] = [
     ["Permit number", p.permitNumber],
     ["Type / category", fmtLabel(p.category)],
     ["Tags", p.tags.length ? p.tags.map(fmtLabel).join(", ") : null],
     ["Status", fmtLabel(p.status)],
-    ["Permit Issue Date", fmtDate(p.dateIssued ?? p.dateFiled)],
+    [dateLabel, dateValue],
     ["Permit Final Date", fmtDate(p.dateCompleted)],
     ["Date filed", p.dateFiled && p.dateIssued ? fmtDate(p.dateFiled) : null],
     ["Date expired", p.dateExpired ? fmtDate(p.dateExpired) : null],
@@ -60,7 +89,7 @@ export default async function PermitPage({ params }: { params: Promise<{ id: str
   return (
     <div className="mx-auto max-w-3xl px-4 py-6">
       <div className="no-print flex justify-between mb-4 text-sm">
-        <Link href={p.address ? `/search?mode=address&q=${encodeURIComponent(p.address)}` : "/"} className="text-brand-600 hover:underline">← All permits at this address</Link>
+        <Link href={allPermitsHref(p)} className="text-brand-600 hover:underline">← All permits at this address</Link>
         <PrintButton />
       </div>
       <article className="rounded-xl border border-slate-200 bg-white shadow-sm">

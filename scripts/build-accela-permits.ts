@@ -88,6 +88,8 @@ async function main() {
     indexedByAddress: indexed,
     noAddress: recs.filter((r) => !r[9]).length,
     noCity: recs.filter((r) => r[9] && !r[10]).length,
+    asOf: dates[dates.length - 1] ?? new Date().toLocaleDateString("en-CA"),
+    asOfBasis: "Newest record Date in the export after dedupe. The site shows this as data as of.",
     dateRange: { first: dates[0] ?? null, last: dates[dates.length - 1] ?? null },
     recordPrefixes: count(recs.map((r) => r[0].match(/^([A-Z]+-(?:H-)?)/)?.[1] ?? "(numeric)")),
     recordTypes: count(recs.map((r) => r[1])),

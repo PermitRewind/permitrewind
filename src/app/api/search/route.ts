@@ -1,10 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { evaluateAddressSubmission } from "@/lib/address-selection";
 import { getProvider } from "@/lib/providers";
+import { clientIp, SEARCH_RATE_LIMIT, takeRateLimit } from "@/lib/rate-limit";
 import { ProviderError, SearchMode } from "@/lib/types";
 
 /** JSON search endpoint for statewide Florida. The API key stays on the server. */
 export async function GET(req: NextRequest) {
+  const limit = takeRateLimit(`search:${clientIp(req.headers.get("x-forwarded-for"))}`, SEARCH_RATE_LIMIT);
+  if (!limit.ok) {
+    return NextResponse.json(
+      { error: "Too many searches from this network. Please wait a few minutes and try again." },
+      { status: 429, headers: { "Retry-After": String(limit.retryAfterSec) } },
+    );
+  }
   const s = req.nextUrl.searchParams;
   let q = (s.get("q") ?? "").trim();
   if (q.length < 2) return NextResponse.json({ error: "q must be at least 2 characters" }, { status: 400 });

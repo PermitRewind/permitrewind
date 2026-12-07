@@ -18,6 +18,8 @@ export interface Permit {
   jurisdiction: string | null;
   dateFiled: string | null;
   dateIssued: string | null;
+  /** County grid or export date when the file has no separate issue date. */
+  dateRecorded?: string | null;
   dateCompleted: string | null;
   dateExpired?: string | null;
   estimatedValue: number | null;
@@ -69,6 +71,8 @@ export interface SearchResult {
   perPage: number;
   /** Human-readable notes about data limits (e.g. free-tier window). */
   notices: string[];
+  /** County file / saved export freshness, when that source ran. */
+  freshness?: string[];
 }
 
 export class ProviderError extends Error {
