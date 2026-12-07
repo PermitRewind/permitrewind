@@ -34,8 +34,6 @@ def main():
     rdr = csv.DictReader(io.TextIOWrapper(z.open(name), encoding="latin-1", newline=""))
     by_addr, by_parcel = collections.defaultdict(list), collections.defaultdict(list)
     n = kept = 0
-    today = datetime.date.today().isoformat()
-    newest = ""
     for r in rdr:
         n += 1
         if r.get("SITE_APT") is None: continue  # malformed row
@@ -47,9 +45,6 @@ def main():
         issued = d(r["ISSUE_DT"])
         final = d(r["FINAL_DT"])
         co = d(r["CO_DT"])
-        for candidate in (issued, final, co):
-            if candidate and candidate <= today and candidate > newest:
-                newest = candidate
         st = street_key(f'{r["SITE_PFX"]} {r["SITE_STR"]} {r["SITE_TP"]}')
         rec = [num, agency or None, ptype, (r["DSCR"] or "").strip() or None, r["STATUS_DSCR"].strip() or None,
                issued, final, co, int(r["EST_VAL"]) if (r["EST_VAL"] or "").isdigit() and int(r["EST_VAL"]) > 0 else None,
@@ -65,8 +60,8 @@ def main():
                 json.dump(recs, fh, separators=(",", ":"))
     built = datetime.date.today().isoformat()
     meta = {"source": "Polk County Property Appraiser ftp_permit", "built": built,
-            "asOf": newest or built,
-            "asOfBasis": "Newest issue, final, or CO date in this file that is not after the build date. Dates after today are ignored.",
+            "asOf": built,
+            "asOfBasis": "Build date of this FTP snapshot. Permit issue, final, and CO dates after this day are not the file date.",
             "rows": n, "kept": kept,
             "fields": ["permit","agency","type","desc","status","issued","final","co","value","parcel","siteNum","street","streetKey"]}
     json.dump(meta, open(os.path.join(OUT, "meta.json"), "w"), indent=1)

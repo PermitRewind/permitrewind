@@ -18,7 +18,26 @@ export interface CountyDataset {
   missingNotice: string;
 }
 
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const cache = new Map<string, CountyDataset>();
+
+function isoDate(value: unknown): string | null {
+  return typeof value === "string" && ISO_DATE.test(value) ? value : null;
+}
+
+/**
+ * Date printed on results. The Property Appraiser line is the snapshot's build
+ * date. The Accela line is the newest record date when that is not after the
+ * build, otherwise the build date. A permit date later than the file was built
+ * is never shown as freshness.
+ */
+export function countyFreshnessDate(kind: "pa" | "accela", meta: { built?: unknown; asOf?: unknown }): string | null {
+  const built = isoDate(meta.built);
+  const asOf = isoDate(meta.asOf);
+  if (kind === "pa") return built ?? asOf;
+  if (asOf && (!built || asOf <= built)) return asOf;
+  return built;
+}
 
 export async function readCountyDataset(dir: string, kind: "pa" | "accela"): Promise<CountyDataset> {
   const hit = cache.get(dir);
@@ -29,9 +48,9 @@ export async function readCountyDataset(dir: string, kind: "pa" | "accela"): Pro
   let asOf: string | null = null;
   let meta = false;
   try {
-    const parsed = JSON.parse(await fs.readFile(path.join(dir, "meta.json"), "utf8")) as { asOf?: unknown };
+    const parsed = JSON.parse(await fs.readFile(path.join(dir, "meta.json"), "utf8")) as { built?: unknown; asOf?: unknown };
     meta = true;
-    if (typeof parsed.asOf === "string" && /^\d{4}-\d{2}-\d{2}$/.test(parsed.asOf)) asOf = parsed.asOf;
+    asOf = countyFreshnessDate(kind, parsed);
   } catch (error: unknown) {
     if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
   }

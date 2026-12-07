@@ -13,9 +13,9 @@ The Polk County Property Appraiser FTP and Accela Citizen Access block scripted 
 python3 scripts/build-pa-permits.py /path/to/ftp_permit.zip
 ```
 
-That rewrites `data/pa/*.json.gz` and `data/pa/meta.json`. `asOf` is the newest issue, final, or certificate-of-occupancy date in the file that is not after the day you run the script. Dates after that day (bad future years in the county file) are ignored. `built` is the day you ran the script.
+That rewrites `data/pa/*.json.gz` and `data/pa/meta.json`. `built` and `asOf` are the day you ran the script. Results say "County file as of" that day. A permit issue, final, or CO date after the snapshot is left on the permit and is not the file date.
 
-The current committed file uses the newest plausible record date, **2026-12-05**. The `built` field on that snapshot is 2026-11-03, which is older than the newest record, so the site shows the record date. See `asOfBasis` in `data/pa/meta.json`.
+The committed snapshot was built **2026-11-03**. Forty rows in it have a date after that day (year typos such as 2040 and 2091, or a final or issue date after the snapshot, including issue date 2026-12-05 on permit 202501517). The site shows 2026-11-03.
 
 ## Saved Accela export (`data/accela`)
 
@@ -26,9 +26,9 @@ The current committed file uses the newest plausible record date, **2026-12-05**
 npx tsx scripts/build-accela-permits.ts /path/to/export-folder
 ```
 
-That rewrites `data/accela/*.json.gz` and `data/accela/meta.json`. `asOf` is the newest `Date` in the export after duplicate record numbers are dropped.
+That rewrites `data/accela/*.json.gz` and `data/accela/meta.json`. `asOf` is the newest record `Date` after duplicates are dropped, unless that date is after the day you ran the script. A later date is not used.
 
-The current committed export's newest record date is **2026-11-09** (`dateRange.last`). The shards were built on 2026-11-30. The site shows the newest record date.
+The committed export's newest record date is **2026-11-09**. The shards were built on 2026-11-30. No record date is after the build, so the site shows 2026-11-09.
 
 ## After either refresh
 

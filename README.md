@@ -145,7 +145,7 @@ python3 scripts/build-pa-permits.py /path/to/ftp_permit.zip   # writes data/pa/*
 
 `data/pa/` is committed and bundled via `outputFileTracingIncludes` in `next.config.ts`
 (about 25 MB gzipped, with the Accela shards, under the serverless size limit).
-`data/pa/meta.json` stores `asOf`. Results say "County file as of" that date.
+`data/pa/meta.json` `built` is the snapshot day. Results say "County file as of" that day, never a permit date later than it.
 If the folder is missing at runtime, every Polk search that would have used it says so
 instead of returning an empty county list. See `docs/DATA_REFRESH.md`. Disable with `POLK_PA_ENABLED=false`.
 
@@ -170,7 +170,7 @@ npx tsx scripts/build-accela-permits.ts /path/to/export-folder \
 Rows are deduped by Record Number (most informative copy wins). Rows with no address (some
 exports put it in Description) stay in the normalized file but are not searchable by address.
 `data/accela/` is committed and bundled the same way (about 6.5 MB gzipped).
-`data/accela/meta.json` stores `asOf` (the newest record date). Results say "Data as of" that date.
+`data/accela/meta.json` stores `asOf` as the newest record date when that is not after `built`. Results say "Data as of" that date.
 A missing folder is reported on the search instead of a silent empty list.
 Disable with `POLK_ACCELA_EXPORT_ENABLED=false`.
 
