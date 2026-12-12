@@ -234,9 +234,24 @@ export function streetLineWithoutLocality(raw: string): string {
 }
 
 /**
+ * "Pine St W" and "W Pine St" are one road. Geocoders match the compass point
+ * in front of the name, so a trailing one is moved there. A compass point that
+ * is already in front stays, and a second one after the street type stays too.
+ */
+export function leadingDirectionalQuery(raw: string): string {
+  const trimmed = raw.trim().replace(/\s+/g, " ");
+  const parsed = parseAddressQuery(trimmed);
+  if (!parsed.postDirectional || parsed.preDirectional || !parsed.number || !parsed.streetName) return trimmed;
+  const street = [parsed.number, parsed.postDirectional, parsed.streetName, parsed.suffix].filter(Boolean).join(" ");
+  const tail = [parsed.city, parsed.zip].filter(Boolean).join(" ");
+  return [street, tail].filter(Boolean).join(" ");
+}
+
+/**
  * Drop a trailing unfinished street type so "10 Oak D" searches as "10 Oak".
- * A finished type ("Dr", "Circle") stays. A one-letter fragment with no street
- * name yet ("10 W") stays, because that letter is still the name.
+ * A finished type ("Dr", "Circle") stays. A compass point ("W", "North", "SE")
+ * stays, before the name or after the street type. A one-letter fragment with
+ * no street name yet ("10 W") stays, because that letter is still the name.
  */
 export function queryWithoutIncompleteStreetType(raw: string): string {
   const trimmed = raw.trim().replace(/\s+/g, " ");

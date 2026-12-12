@@ -1,6 +1,6 @@
 import { parseAddressQuery } from "./address";
-import { canonNumber, collapsedStreetName, fullStreet, streetDisplay, suffixKey } from "./address-index-match";
-import { canonicalAddressCase, correctFuzzyCity } from "./address-normalize";
+import { canonNumber, collapsedStreetName, fullStreet, preserveTypedDirectional, streetDisplay, suffixKey } from "./address-index-match";
+import { canonicalAddressCase, compassAbbrev, correctFuzzyCity } from "./address-normalize";
 
 /**
  * U.S. Census Bureau one-line address geocoder. No API key.
@@ -72,8 +72,8 @@ export function censusMatchFromBody(body: unknown, typedLine: string): CensusMat
     const state = (parts.state ?? "").trim().toUpperCase();
     if (state !== "FL") continue;
     if (!numberInRange(typedNumber, parts.fromAddress, parts.toAddress)) continue;
-    const pre = (parts.preDirection ?? "").trim().toUpperCase();
-    const post = (parts.suffixDirection ?? "").trim().toUpperCase();
+    const pre = compassAbbrev(parts.preDirection ?? "") ?? "";
+    const post = compassAbbrev(parts.suffixDirection ?? "") ?? "";
     const parsed = parseAddressQuery(
       [typedNumber, pre, parts.streetName, parts.suffixType, post].filter(Boolean).join(" "),
     );
@@ -87,18 +87,20 @@ export function censusMatchFromBody(body: unknown, typedLine: string): CensusMat
     const coords = lat != null && lng != null && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180
       ? { lat, lng }
       : {};
-    return {
-      street: fullStreet(typedNumber, streetDisplay({
-        ...parsed,
-        number: typedNumber,
-        preDirectional: pre || parsed.preDirectional,
-        postDirectional: post || parsed.postDirectional,
-        suffix: parts.suffixType || parsed.suffix,
-      })),
+    const street = preserveTypedDirectional(fullStreet(typedNumber, streetDisplay({
+      ...parsed,
       number: typedNumber,
-      name,
-      suffix: suffixKey(parts.suffixType || parsed.suffix),
-      dir: (pre || post || parsed.preDirectional || parsed.postDirectional || "").toUpperCase(),
+      preDirectional: pre || parsed.preDirectional,
+      postDirectional: post || parsed.postDirectional,
+      suffix: parts.suffixType || parsed.suffix,
+    })), typedLine);
+    const shown = parseAddressQuery(street);
+    return {
+      street,
+      number: typedNumber,
+      name: collapsedStreetName(shown.streetName || parsed.streetName) || name,
+      suffix: suffixKey(shown.suffix || parts.suffixType || parsed.suffix),
+      dir: (shown.preDirectional || shown.postDirectional || "").toUpperCase(),
       city,
       zip,
       ...coords,
@@ -109,7 +111,9 @@ export function censusMatchFromBody(body: unknown, typedLine: string): CensusMat
 
 export function censusAddressLine(raw: string): string {
   const parsed = parseAddressQuery(correctFuzzyCity(raw) ?? raw);
-  const street = [parsed.number, parsed.preDirectional, parsed.streetName, parsed.suffix ? parsed.suffix : null, parsed.postDirectional]
+  const leading = parsed.preDirectional || parsed.postDirectional;
+  const trailing = parsed.preDirectional ? parsed.postDirectional : null;
+  const street = [parsed.number, leading, parsed.streetName, parsed.suffix ? parsed.suffix : null, trailing]
     .filter(Boolean)
     .join(" ");
   return [street, parsed.city, "FL", parsed.zip].filter(Boolean).join(", ");

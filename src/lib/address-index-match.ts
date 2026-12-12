@@ -90,6 +90,22 @@ export function fullStreet(number: string, display: string): string {
   return [number, display].filter(Boolean).join(" ");
 }
 
+/**
+ * A geocoder line that left the compass point off still shows the one the
+ * visitor typed. "1021 Reynolds St" typed as "1021 W Reynolds St" is
+ * "1021 W Reynolds St". West, W., and a trailing "St W" are the same point.
+ * A compass point already on the line stays where the geocoder put it.
+ */
+export function preserveTypedDirectional(street: string, typedRaw: string): string {
+  const typed = parseAddressQuery(typedRaw);
+  const want = typed.preDirectional || typed.postDirectional;
+  if (!want) return street;
+  const got = parseAddressQuery(street);
+  if (!got.number || !got.streetName) return street;
+  if (got.preDirectional || got.postDirectional) return street;
+  return fullStreet(got.number, streetDisplay({ ...got, preDirectional: want, postDirectional: null }));
+}
+
 export function bucketKey(name: string): string {
   return name.slice(0, 2).padEnd(2, "_");
 }
@@ -161,8 +177,11 @@ function rankHit(hit: LocalHit, wantSuffix: string, wantDir: string, wantCity: s
 
 /**
  * Typeahead over an in-memory index. House number is exact. The street name
- * may be a prefix, and a trailing s (King / Kings) still matches. A typed
- * compass point or street type drops a different one.
+ * may be a prefix, and a trailing s (King / Kings) still matches.
+ * N/S/E/W and NE/NW/SE/SW match their spelled forms, with or without periods,
+ * before the name or after the street type. A typed compass point has to be
+ * that point. An omitted one still matches every placement. St/Street and the
+ * other street-type families match the same way.
  */
 export function matchAddressIndex(index: AddressIndexData, query: string, limit: number): LocalHit[] {
   // "Lakland" is Lakeland before the street is parsed, so the city is not part of the name.
