@@ -536,12 +536,15 @@ export function isCompleteStreetTypeToken(token: string): boolean {
 }
 
 /**
- * A trailing token the visitor has started but not finished: "D", "S", "C", "Stre", "Ci".
+ * A trailing token the visitor has started but not finished: "D", "Str", "C", "Stre", "Ci", "Wa".
  * "Park" stays a name word. "Dr" and "SE" are finished and return false.
+ * N, S, E, W and the quadrants are compass points (before the name or after the
+ * street type), not the start of Street, Way, or Expressway.
  */
 export function isIncompleteStreetTypeToken(token: string): boolean {
   const letters = streetTypeLetters(token);
   if (!letters || letters.length > 4 || isCompleteStreetTypeToken(token)) return false;
+  if (compassAbbrev(token)) return false;
   return INCOMPLETE_STREET_TYPE_PREFIXES.has(letters);
 }
 

@@ -1,6 +1,6 @@
-import { addressSuggestReady, isCompleteTypedAddress, parseAddressQuery, queryWithoutIncompleteStreetType, splitStreetUnit, streetLineWithoutLocality } from "./address";
+import { addressSuggestReady, isCompleteTypedAddress, leadingDirectionalQuery, parseAddressQuery, queryWithoutIncompleteStreetType, splitStreetUnit, streetLineWithoutLocality } from "./address";
 import { searchLocalAddresses } from "./address-index";
-import { canonNumber, collapsedStreetName, matchStreetName, suffixKey, type LocalHit } from "./address-index-match";
+import { canonNumber, collapsedStreetName, matchStreetName, preserveTypedDirectional, suffixKey, type LocalHit } from "./address-index-match";
 import { ADDRESS_SUGGEST_LIMIT, STREET_TYPE_FALLBACK_CAP, STREET_TYPE_FALLBACKS, addressQueryVariants, citiesNear, compassFull, expandAddress, foldAddressCase, intendedCity, isSubstantialStreetToken, sameAddressCase, streetNameForms, streetTokenRank } from "./address-normalize";
 import { requireAddressSelectionSecret, signAddressSelection } from "./address-selection";
 import { censusAddressLine, geocodeCensusAddress, type CensusMatch } from "./census-geocode";
@@ -111,9 +111,11 @@ function isFlorida(address: NominatimAddress | undefined): boolean {
 export function suggestionFromNominatim(hit: NominatimHit, typedQuery = ""): AddressSuggestion | null {
   const address = hit.address;
   if (!isFlorida(address) || !address?.road) return null;
-  const combined = [address.house_number, address.road, address.unit].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+  const typed = parseAddressQuery(typedQuery);
+  const house = (address.house_number ?? "").trim() || typed.number || "";
+  const combined = [house, address.road, address.unit].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
   const split = splitStreetUnit(combined);
-  const street = split.street;
+  const street = preserveTypedDirectional(split.street, typedQuery);
   if (!street) return null;
   const nominatimCity = address.city || address.town || address.village || address.hamlet || address.municipality || null;
   const typedCity = intendedCity(typedQuery);
@@ -189,7 +191,7 @@ function streetTypeFallbackVariants(raw: string): string[] {
  * common types. Callers that leave the machine send only the first entry.
  */
 export function suggestionQueryPlan(raw: string): string[] {
-  const query = queryWithoutIncompleteStreetType(raw);
+  const query = leadingDirectionalQuery(queryWithoutIncompleteStreetType(raw));
   const seen = new Set<string>();
   const plan: string[] = [];
   const add = (variant: string) => {
