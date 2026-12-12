@@ -7,11 +7,12 @@
   },
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "tsx scripts/build-address-index.ts && next build",
+    "build:address-index": "tsx scripts/build-address-index.ts",
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "test": "node --conditions=react-server --import tsx --test src/lib/coverage.test.ts src/lib/address.test.ts src/lib/streetview.test.ts src/lib/providers/search-coverage.test.ts src/lib/providers/davenport-iworq.test.ts src/lib/providers/davenport-harvest.test.ts src/lib/providers/polk-accela-export.test.ts src/lib/county-files.test.ts",
+    "test": "node --conditions=react-server --import tsx --test src/lib/coverage.test.ts src/lib/address.test.ts src/lib/address-suggest.test.ts src/lib/streetview.test.ts src/lib/providers/search-coverage.test.ts src/lib/providers/davenport-iworq.test.ts src/lib/providers/davenport-harvest.test.ts src/lib/providers/polk-accela-export.test.ts src/lib/county-files.test.ts",
     "ingest:davenport": "tsx scripts/ingest-davenport-harvest.ts",
     "build:accela": "tsx scripts/build-accela-permits.ts"
   },

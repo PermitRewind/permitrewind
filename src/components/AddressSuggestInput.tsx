@@ -1,7 +1,8 @@
 "use client";
 import { useEffect, useId, useRef, useState } from "react";
 import { mergeAddressSuggestResponse, reduceComboboxKey } from "@/lib/address-combobox";
-import { ADDRESS_SUGGEST_DEBOUNCE_MS, ADDRESS_SUGGEST_MIN_CHARS, highlightAddressLabel } from "@/lib/address-normalize";
+import { addressSuggestReady } from "@/lib/address";
+import { ADDRESS_SUGGEST_DEBOUNCE_MS, highlightAddressLabel } from "@/lib/address-normalize";
 import type { AddressSuggestResponse, AddressSuggestion } from "@/lib/address-suggest";
 
 export default function AddressSuggestInput({
@@ -29,10 +30,10 @@ export default function AddressSuggestInput({
   const [active, setActive] = useState(-1);
   const [loading, setLoading] = useState(false);
   const [payload, setPayload] = useState<AddressSuggestResponse | null>(null);
-  const [edited, setEdited] = useState(suggestOnMount && value.trim().length >= ADDRESS_SUGGEST_MIN_CHARS);
+  const [edited, setEdited] = useState(suggestOnMount && addressSuggestReady(value));
   const abortRef = useRef<AbortController | null>(null);
   const trimmed = value.trim();
-  const queryReady = edited && trimmed.length >= ADDRESS_SUGGEST_MIN_CHARS;
+  const queryReady = edited && addressSuggestReady(trimmed);
   // Drop a previous lookup when the box is too short to search. Doing this
   // while rendering, instead of in the effect, keeps the list in sync without
   // a cascading setState.
@@ -107,11 +108,9 @@ export default function AddressSuggestInput({
     ? ""
     : loading
       ? "Looking up Florida addresses"
-      : payload?.status === "unavailable" || payload?.status === "throttled"
-        ? "Suggestions are busy. Check the spelling or try a nearby cross street."
-        : suggestions.length === 0
-          ? "No Florida address suggestions. Check the spelling or try a nearby cross street."
-          : `${suggestions.length} address suggestions`;
+      : suggestions.length === 0
+        ? "No matching address yet. Keep typing, or press Enter on a full address with a city or ZIP."
+        : `${suggestions.length} address suggestions`;
 
   return (
     <div className="flex-1">
@@ -144,7 +143,7 @@ export default function AddressSuggestInput({
         <ul id={listId} role="listbox" aria-label="Florida address suggestions" className="absolute z-30 mt-1 max-h-60 w-full overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 text-left text-sm shadow-lg">
           {loading && suggestions.length === 0 && <li className="px-3 py-2 text-slate-500">Looking up Florida addresses…</li>}
           {!loading && suggestions.length === 0 && (
-            <li className="px-3 py-2 text-slate-500">{payload?.status === "unavailable" || payload?.status === "throttled" ? "Suggestions are busy right now. Check the spelling or try a nearby cross street." : "No Florida address suggestions. Check the spelling or try a nearby cross street, then choose one from the list."}</li>
+            <li className="px-3 py-2 text-slate-500">{payload?.status === "unavailable" ? "Suggestions could not be checked just now. You can still press Enter on a full address with a city or ZIP." : "No matching address yet. Keep typing, or press Enter on a full address with a city or ZIP."}</li>
           )}
           {suggestions.map((s, i) => (
             <li
@@ -164,7 +163,7 @@ export default function AddressSuggestInput({
               ))}
             </li>
           ))}
-          <li className="border-t border-slate-100 px-3 py-1.5 text-[11px] text-slate-400">{payload?.attribution ?? "© OpenStreetMap contributors"}</li>
+          <li className="border-t border-slate-100 px-3 py-1.5 text-[11px] text-slate-400">{payload?.attribution ?? "Polk County address records"}</li>
         </ul>
         )}
       </div>

@@ -2,9 +2,10 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import AddressSuggestInput from "@/components/AddressSuggestInput";
+import { parseAddressQuery } from "@/lib/address";
 import { isAddressSearchEnabled } from "@/lib/address-combobox";
 import { sameAddressCase } from "@/lib/address-normalize";
-import type { AddressSuggestion } from "@/lib/address-suggest";
+import type { AddressSuggestResponse, AddressSuggestion } from "@/lib/address-suggest";
 import { DEFAULT_COUNTY, FLORIDA_COUNTIES } from "@/lib/jurisdictions";
 import type { SearchMode } from "@/lib/types";
 
@@ -59,19 +60,24 @@ export default function SearchForm({
   const [unitNumber, setUnitNumber] = useState(initialUnitNumber);
   const [showUnit, setShowUnit] = useState(!!(initialUnitType || initialUnitNumber));
   const [broad, setBroad] = useState(initialBroad);
+  const [notice, setNotice] = useState<string | null>(null);
   const current = MODES.find((m) => m.id === mode)!;
-  const canSearch = isAddressSearchEnabled({ mode, text: q, selected });
+  const canSearch = isAddressSearchEnabled({ mode, text: q, selected, city, zip });
 
-  function go(street: string, token?: string) {
+  function go(street: string, token?: string, place?: { city?: string; state?: string; zip?: string; county?: string }) {
     const text = street.trim();
     if (!text) return;
     setPending(true);
+    const cityValue = (place?.city ?? city).trim();
+    const stateValue = (place?.state ?? state).trim();
+    const zipValue = (place?.zip ?? zip).trim();
+    const countyValue = (place?.county ?? county).trim();
     const params = new URLSearchParams({ mode, q: text });
     if (mode === "address") {
-      if (city.trim()) params.set("city", city.trim());
-      if (state.trim()) params.set("state", state.trim());
-      if (zip.trim()) params.set("zip", zip.trim());
-      if (county.trim()) params.set("county", county.trim());
+      if (cityValue) params.set("city", cityValue);
+      if (stateValue) params.set("state", stateValue);
+      if (zipValue) params.set("zip", zipValue);
+      if (countyValue) params.set("county", countyValue);
       if (showUnit && unitType) params.set("unitType", unitType);
       if (showUnit && unitNumber.trim()) params.set("unit", unitNumber.trim());
       if (broad) params.set("broad", "1");
@@ -81,10 +87,52 @@ export default function SearchForm({
     setTimeout(() => setPending(false), 1500);
   }
 
-  function submit(e: React.FormEvent) {
+  function typedCommitQuery(): string {
+    const parsed = parseAddressQuery(q);
+    const parts = [q.trim()];
+    if (!parsed.city && city.trim()) parts.push(city.trim());
+    if (!parsed.zip && zip.trim()) parts.push(zip.trim());
+    return parts.join(" ");
+  }
+
+  async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!canSearch) return;
-    go(q, mode === "address" ? selected?.token : undefined);
+    if (pending || !canSearch) return;
+    setNotice(null);
+    if (mode !== "address") {
+      go(q);
+      return;
+    }
+    if (selected?.token && sameAddressCase(selected.label, q)) {
+      go(q, selected.token);
+      return;
+    }
+    setPending(true);
+    try {
+      const res = await fetch(`/api/address-suggest?q=${encodeURIComponent(typedCommitQuery())}&commit=1`);
+      const body = await res.json() as AddressSuggestResponse;
+      const suggestion = body.suggestions?.[0];
+      if (!suggestion?.token) {
+        setNotice("That address could not be verified. Check the spelling, city, or ZIP, or choose a suggestion.");
+        setPending(false);
+        return;
+      }
+      setQ(suggestion.street);
+      setSelected({ label: suggestion.street, token: suggestion.token });
+      if (suggestion.city) setCity(suggestion.city);
+      if (suggestion.zip) setZip(suggestion.zip);
+      if (suggestion.state) setState(suggestion.state);
+      if (suggestion.county) setCounty(suggestion.county);
+      go(suggestion.street, suggestion.token, {
+        city: suggestion.city ?? city,
+        state: suggestion.state || state,
+        zip: suggestion.zip ?? zip,
+        county: suggestion.county ?? county,
+      });
+    } catch {
+      setNotice("That address could not be verified. Check the spelling, city, or ZIP, or choose a suggestion.");
+      setPending(false);
+    }
   }
 
   function onAddressChange(text: string) {
@@ -168,9 +216,10 @@ export default function SearchForm({
             className="flex-1 rounded-lg border border-slate-300 bg-white px-4 py-3 text-slate-900 shadow-sm focus:outline-none focus:ring-2 focus:ring-brand-600" />
         </div>
       )}
+      {notice ? <p role="status" className="mt-2 text-sm text-amber-100">{notice}</p> : null}
       <div className="mt-2 flex justify-end">
         <button type="submit" disabled={pending || !canSearch} aria-disabled={pending || !canSearch}
-          title={mode === "address" && !canSearch ? "Choose an address from the suggestions" : undefined}
+          title={mode === "address" && !canSearch ? "Choose a suggestion, or type a house number, street, and city or ZIP" : undefined}
           className="w-full sm:w-auto rounded-lg bg-brand-600 hover:bg-brand-700 disabled:opacity-60 disabled:cursor-not-allowed px-6 py-3 font-semibold text-white shadow-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">
           {pending ? "Searching…" : "Search permits"}
         </button>

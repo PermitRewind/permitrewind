@@ -44,32 +44,34 @@ npm run build && npm start   # production
 
 ## Address suggestions
 
-PermitStack does not offer an autocomplete endpoint. `GET /api/address-suggest?q=` returns JSON from OpenStreetMap Nominatim, server-side only. The PermitStack key is not used and is not in the response. Requests are debounced in the browser, cached, and limited to one upstream call per second.
+PermitStack does not offer an autocomplete endpoint, and autocomplete does not call it. `GET /api/address-suggest?q=` reads a compact Polk County index built from the property appraiser and Accela address files (`data/address-index.json.gz`, about 1.1 MB gzipped, loaded once per warm server). Direction and street-type spellings share the same rules as permit search (`N` / `North`, `Ln` / `Lane`). A lookup needs a house number and a few characters of the street name. The browser waits about 550 ms after typing stops.
+
+When the index has no match, or a Polk row has no ZIP, one request goes to the U.S. Census Bureau geocoder (`geocoding.geo.census.gov`, no key) and that ZIP is used. OpenStreetMap Nominatim is a single last resort, with a User-Agent, and only when both of those miss. A failed or timed-out lookup is not cached. `commit=1` checks a finished typed address (number, street, and city or ZIP) and returns one signed row so Enter can search without picking from the list. `/api/search` still rejects a missing or forged `sel`. `q` on that search is the street line only; city and ZIP are separate parameters.
 
 ```json
 {
-  "query": "3533 Sam Allen",
+  "query": "6568 Sweetbriar Ln",
   "suggestions": [
     {
-      "label": "3533 Sam Allen Oaks Circle, Plant City, FL 33563",
-      "street": "3533 Sam Allen Oaks Circle",
-      "city": "Plant City",
+      "label": "6568 Sweetbriar Ln, Lakeland, FL 33813",
+      "street": "6568 Sweetbriar Ln",
+      "city": "Lakeland",
       "state": "FL",
-      "zip": "33563"
+      "zip": "33813"
     }
   ],
-  "attribution": "© OpenStreetMap contributors",
+  "attribution": "Polk County address records",
   "status": "ok"
 }
 ```
 
-`status` is `ok`, `empty`, `throttled`, or `unavailable`. `zip` is `null` when Nominatim does not have one. `city` is `null` only when neither Nominatim nor the ZIP has a locality. A street with a ZIP and no city, town, village, hamlet, or municipality takes that ZIP's preferred mailing city: the first Florida place name from Zippopotam (`https://api.zippopotam.us/us/{zip}`). That is a statewide rule, not one address — 33812 is Lakeland and 33563 is Plant City. A city Nominatim already named is left alone. Choosing a suggestion fills the separate fields and enables Search. Typing a matching address without choosing it does not. A full street-and-city query that Nominatim misses (the Plant City house has no city tag, so `3533 Sam Allen Oaks Cir Plant City` is empty until the street is tried alone) is retried without the city, and a parsed suggestion is still offered when both lookups miss.
+`status` is `ok`, `empty`, or `unavailable`. A suggestion the index already knows includes the city and ZIP from the county files. Choosing one fills the separate fields. Pressing Enter on a full address (house number, street, and city or ZIP) asks the server to verify it and sign `sel`; the search box then sends the street line as `q` and the city and ZIP as their own fields. An unverified typed line is not signed.
 
 The address form is separate fields: street, city, state, ZIP, and county (Polk by default, any Florida county). Apt/Unit/Suite fields appear only when the chosen suggestion includes a unit. City stays editable after a pick. If Nominatim names a different city than the one in the typed query, the typed city is kept (so `3749 Feather Dr Lakeland` is not rewritten to Highland City).
 
 When a permitting city is set, other permitting cities are left out. `605 South Central Avenue` with city Bartow does not return a Winter Haven house, even when no Bartow row matches. “Include other cities” keeps other cities of that same street. An unofficial place name (a census place such as Highland City, or any label that is not a permitting city) is not a hard filter. The street is searched, Polk County sources still run when the county is Polk, and ZIP or county keeps the overlapping city — so `3938 WhiteDove Dr` in Highland City returns the same Lakeland permits as a Lakeland search. A mailing city such as Lakeland may be sent as `city`. A permitting city that matches nothing stays empty instead of taking another permitting city's rows. A row that names no permitting city can still match on ZIP or county. The results heading and the city field use that city. When the query city is blank and every permit names the same city, the heading, the city field, and each permit's address line still show it. PermitStack is sent `state` plus an abbreviated `address` (`605 S Central Ave`, not the spelled-out Nominatim line) and `city` only when that city issues permits. `zip_code` is not sent: filters are AND, and a Nominatim ZIP or a blank permit ZIP would hide the row. If that query is empty, the search retries with the core street name (`Central`) and then without city. A compound street is queried with and without the space (`WhiteDove` and `White Dove`, `OakRidge` and `Oak Ridge`). County and unit stay on the selection token and on the result when the record has them.
 
-Address search runs only after a suggestion is chosen. The Search button stays off until then, and editing the text clears the choice. Each suggestion includes an opaque `token` signed with `ADDRESS_SELECTION_SECRET`. `GET /api/search` and the results page require that token in `sel` and check that the address has a street number and street name before calling PermitStack. A production or preview server missing that secret does not sign with the PermitStack key; address search returns 503. A pasted or bookmarked address without `sel` is not searched; the page asks the visitor to check the spelling or try a nearby cross street and pick from the list. Parcel and permit search do not use `sel`. When Nominatim includes a point, that latitude and longitude are stored on the signed `sel` token. Street View uses them only if the address itself has no imagery.
+Each suggestion includes an opaque `token` signed with `ADDRESS_SELECTION_SECRET`. The Search button is on after a suggestion is chosen, and also when the street box (plus the city or ZIP field) is a full address. Editing the text clears a previous choice. `GET /api/search` and the results page still require that token in `sel` and check that the address has a street number and street name before calling PermitStack. The server signs a typed address only after the local index or the Census geocoder accepts it. A production or preview server missing `ADDRESS_SELECTION_SECRET` does not sign with the PermitStack key; address search returns 503. A pasted or bookmarked address without `sel` is not searched. Parcel and permit search do not use `sel`. When a geocoder includes a point, that latitude and longitude are stored on the signed `sel` token. Street View uses them only if the address itself has no imagery.
 
 Typed addresses are parsed before the PermitStack call. A normal suffix such as Dr is sent as typed, so `19156 Dove Creek Dr` is the same PermitStack query as before normalization and still returns all three Tampa rows (including roofing permit BTR-23-0567345). `3533 Sam Allen Oaks Cir Plant City` is the exception: Cir, Circle, and CIRCL are widened to street `3533 Sam Allen Oaks` and city `Plant City`, then rows outside that suffix family (such as Blvd or County Road) are dropped. CR is County Road, not Circle. That keeps historical Cir/Circle rows together. A compass point before the name or after the suffix (N, S, E, W, NE, NW, SE, SW, the spelled-out word, or two words such as South East) is a quadrant, not part of the street. `141 Browning Circle Southeast` is searched as `141 Browning Cir`: without that quadrant and with it moved in front (`141 SE Browning Cir`, `141 Southeast Browning Cir`). A permit may omit the quadrant or use that same one in front or behind; a different quadrant does not match. An omitted quadrant still matches in the selected city, including when the source left the city blank. It does not match a bare street that names a different permitting city, so South Central is not East Central and is not a bare Central in another city. `North St` stays the street name North.
 

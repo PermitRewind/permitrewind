@@ -8,6 +8,9 @@ const nextConfig: NextConfig = {
   outputFileTracingIncludes: {
     "/search": ["./data/pa/**/*", "./data/accela/**/*", "./data/davenport-harvest.json"],
     "/api/search": ["./data/pa/**/*", "./data/accela/**/*", "./data/davenport-harvest.json"],
+    // The typeahead index is about 1.1 MB gzipped. It stays out of the JS bundle
+    // and is read once per warm function. The permit shards are not needed here.
+    "/api/address-suggest": ["./data/address-index.json.gz"],
   },
 };
 

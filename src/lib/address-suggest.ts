@@ -1,26 +1,28 @@
+import { addressSuggestReady, isCompleteTypedAddress, parseAddressQuery, queryWithoutIncompleteStreetType, splitStreetUnit, streetLineWithoutLocality } from "./address";
+import { searchLocalAddresses } from "./address-index";
+import { canonNumber, collapsedStreetName, matchStreetName, suffixKey, type LocalHit } from "./address-index-match";
+import { ADDRESS_SUGGEST_LIMIT, STREET_TYPE_FALLBACK_CAP, STREET_TYPE_FALLBACKS, addressQueryVariants, citiesNear, compassFull, expandAddress, foldAddressCase, intendedCity, isSubstantialStreetToken, sameAddressCase, streetNameForms, streetTokenRank } from "./address-normalize";
 import { requireAddressSelectionSecret, signAddressSelection } from "./address-selection";
-import { parseAddressQuery, queryWithoutIncompleteStreetType, splitStreetUnit, streetLineWithoutLocality } from "./address";
-import { ADDRESS_SUGGEST_LIMIT, ADDRESS_SUGGEST_MIN_CHARS, STREET_TYPE_FALLBACK_CAP, STREET_TYPE_FALLBACKS, addressQueryVariants, canonicalAddressCase, citiesNear, compassFull, expandAddress, foldAddressCase, intendedCity, isSubstantialStreetToken, sameAddressCase, streetNameForms, streetTokenRank } from "./address-normalize";
+import { censusAddressLine, geocodeCensusAddress, type CensusMatch } from "./census-geocode";
 import { isPolkCity } from "./jurisdictions";
-import { mailingCitiesForZips, resetZipLocalityCache } from "./zip-locality";
+import { resetZipLocalityCache } from "./zip-locality";
 
 /**
- * Florida address suggestions. PermitStack has no autocomplete endpoint, so this
- * asks OpenStreetMap Nominatim on the server. The PermitStack key is never used here.
+ * Florida address suggestions for the search box.
  *
- * Nominatim's usage policy allows this only when requests are paced (at most one
- * per second), cached, and sent after the user pauses. The route does that.
- * https://operations.osmfoundation.org/policies/nominatim/
- *
- * A house just outside a place polygon comes back with a street and ZIP and no
- * locality. That blank is filled with the ZIP's preferred mailing city. A city
- * Nominatim or the visitor already named is left as-is.
+ * Polk County property and permit addresses answer first, from a compact index,
+ * in milliseconds. The U.S. Census geocoder fills a missing ZIP or confirms a
+ * full address the index does not have. OpenStreetMap Nominatim is a single
+ * last resort, with a User-Agent and a short queue so two lookups cannot burst.
+ * Nothing here calls PermitStack.
  */
 
 export const ADDRESS_SUGGEST_ATTRIBUTION = "© OpenStreetMap contributors";
+export const LOCAL_ADDRESS_ATTRIBUTION = "Polk County address records";
+export const CENSUS_ADDRESS_ATTRIBUTION = "U.S. Census Bureau";
 
 export interface AddressSuggestion {
-  /** Line placed in the search box, e.g. "3533 Sam Allen Oaks Circle, Plant City, FL 33563". */
+  /** Line placed in the search box, e.g. "6568 Sweetbriar Ln, Lakeland, FL 33813". */
   label: string;
   street: string;
   city: string | null;
@@ -29,9 +31,9 @@ export interface AddressSuggestion {
   unitType: string | null;
   unitNumber: string | null;
   county: string | null;
-  /** Nominatim latitude, included only when that response had a point. */
+  /** Geocoder latitude, when that response had a point. */
   lat?: number;
-  /** Nominatim longitude, included only when that response had a point. */
+  /** Geocoder longitude, when that response had a point. */
   lng?: number;
   /** Opaque proof that this row was chosen from a server suggestion. */
   token: string;
@@ -42,7 +44,7 @@ export type AddressSuggestStatus = "ok" | "empty" | "throttled" | "unavailable";
 export interface AddressSuggestResponse {
   query: string;
   suggestions: AddressSuggestion[];
-  attribution: typeof ADDRESS_SUGGEST_ATTRIBUTION;
+  attribution: string;
   status: AddressSuggestStatus;
 }
 
@@ -52,7 +54,10 @@ interface SuggestState {
 }
 
 const shared: SuggestState = { lastAt: 0, cache: new Map() };
+const flights = new WeakMap<SuggestState, Map<string, Promise<AddressSuggestResponse>>>();
 const CACHE_LIMIT = 200;
+const CENSUS_TIMEOUT_MS = 2500;
+const NOMINATIM_TIMEOUT_MS = 2500;
 
 /** Whole state, not a county. left, top, right, bottom. */
 export const FLORIDA_VIEWBOX = "-87.7,31.1,-79.8,24.4";
@@ -60,6 +65,7 @@ export const FLORIDA_VIEWBOX = "-87.7,31.1,-79.8,24.4";
 export function resetAddressSuggestState(): void {
   shared.lastAt = 0;
   shared.cache.clear();
+  flights.delete(shared);
   resetZipLocalityCache();
 }
 
@@ -92,8 +98,8 @@ function coordinatesFromHit(hit: NominatimHit): { lat: number; lng: number } | u
   return { lat, lng };
 }
 
-function empty(query: string, status: AddressSuggestStatus): AddressSuggestResponse {
-  return { query, suggestions: [], attribution: ADDRESS_SUGGEST_ATTRIBUTION, status };
+function empty(query: string, status: AddressSuggestStatus, attribution = LOCAL_ADDRESS_ATTRIBUTION): AddressSuggestResponse {
+  return { query, suggestions: [], attribution, status };
 }
 
 function isFlorida(address: NominatimAddress | undefined): boolean {
@@ -132,8 +138,7 @@ export function suggestionFromNominatim(hit: NominatimHit, typedQuery = ""): Add
 
 /**
  * Nominatim misses a full "street + city" query when the house has no city tag.
- * `3533 Sam Allen Oaks Cir Plant City` returns nothing; the same street without
- * Plant City returns the house (county + ZIP only). The typed city is applied later.
+ * The typed city is applied later. One lookup sends only the first plan entry.
  */
 export function nominatimQueryPlan(raw: string): string[] {
   const query = raw.trim().slice(0, 120);
@@ -148,10 +153,7 @@ export function nominatimQueryPlan(raw: string): string[] {
   return plan;
 }
 
-/**
- * House number plus a street name, with no finished street type.
- * "10 W" is only a fragment, so it does not qualify.
- */
+/** Street types a short name still expands through. Only the first plan entry is sent upstream. */
 function streetTypeFallbackVariants(raw: string): string[] {
   const parsed = parseAddressQuery(raw);
   if (!parsed.number || !parsed.streetName || parsed.suffix) return [];
@@ -175,8 +177,6 @@ function streetTypeFallbackVariants(raw: string): string[] {
   if (!alternate) {
     for (const type of STREET_TYPE_FALLBACKS) push(primary, type.abbrev);
   } else {
-    // Full word on the typed spelling already covers every type. Abbreviations
-    // and the other compound spelling share the remaining slots, Drive first.
     for (const type of STREET_TYPE_FALLBACKS.slice(0, 4)) push(primary, type.abbrev);
     for (const type of STREET_TYPE_FALLBACKS.slice(0, 4)) push(alternate, type.full);
   }
@@ -184,17 +184,9 @@ function streetTypeFallbackVariants(raw: string): string[] {
 }
 
 /**
- * Expanded form first (Northeast / Street), then the raw input, then the
- * abbreviated form (NE / St), then near-matches (King for Kings, Lakeland for
- * Lakland). Each variant also drops a trailing city the way `nominatimQueryPlan`
- * does. A city-qualified hit stops the search. A different city from the
- * city-stripped fallback does not, while a later variant still names the city
- * the visitor typed.
- *
- * When the line is a house number and street name with no finished street type,
- * common types (Drive, Street, Circle, and the rest of that set) are appended
- * after those variants and capped. An unfinished trailing type ("D", "Stre")
- * is dropped first so it is not the only lookup.
+ * Expanded form first, then the abbreviated form, then near-matches.
+ * A house number and street name with no finished street type also lists
+ * common types. Callers that leave the machine send only the first entry.
  */
 export function suggestionQueryPlan(raw: string): string[] {
   const query = queryWithoutIncompleteStreetType(raw);
@@ -247,97 +239,278 @@ export function rankAddressSuggestions<T extends { city: string | null; county: 
     .map((row) => row.suggestion);
 }
 
-/** Selectable row for a fully typed street and city when Nominatim has no house. */
-function suggestionFromTyped(raw: string): AddressSuggestion | null {
-  const parsed = parseAddressQuery(raw);
-  if (!parsed.number || !parsed.streetName || !parsed.city) return null;
-  const split = splitStreetUnit(streetLineWithoutLocality(raw));
-  if (!split.street) return null;
-  const street = canonicalAddressCase(split.street);
-  const city = canonicalAddressCase(parsed.city);
-  const zip = parsed.zip;
-  const unitNumber = split.unitNumber ? canonicalAddressCase(split.unitNumber) : null;
-  const label = [street, city, ["FL", zip].filter(Boolean).join(" ")].filter(Boolean).join(", ");
-  const token = signAddressSelection({
-    label, street, city, state: "FL", zip, county: null,
-    unitType: split.unitType, unitNumber,
-  });
-  return {
-    label, street, city, state: "FL", zip, county: null,
-    unitType: split.unitType, unitNumber, token,
-  };
-}
-
-function nominatimLocality(hit: NominatimHit): string | null {
-  const address = hit.address;
-  if (!address) return null;
-  return address.city || address.town || address.village || address.hamlet || address.municipality || null;
-}
-
-function queryIncludesCity(q: string, city: string): boolean {
-  const needle = foldAddressCase(city).replace(/\./g, "").replace(/\s+/g, " ");
-  if (!needle) return false;
-  return foldAddressCase(q).replace(/\./g, "").replace(/\s+/g, " ").includes(needle);
-}
-
-/** Blank locality counts as a match so a house with no city tag can take the typed city. */
-function hitAgrees(hit: NominatimHit, typedCity: string | null): boolean {
-  if (!typedCity) return true;
-  const locality = nominatimLocality(hit);
-  if (!locality) return true;
-  return citiesNear(typedCity, locality);
-}
-
-/** Put the ZIP mailing city on a suggestion that still has no locality, and re-sign it. */
-function withMailingCity(suggestion: AddressSuggestion, city: string): AddressSuggestion {
-  const stateZip = [suggestion.state, suggestion.zip].filter(Boolean).join(" ");
-  const label = [suggestion.street, city, stateZip].filter(Boolean).join(", ");
-  const token = signAddressSelection({
-    label,
-    street: suggestion.street,
-    city,
-    state: "FL",
-    zip: suggestion.zip,
-    county: suggestion.county,
-    unitType: suggestion.unitType,
-    unitNumber: suggestion.unitNumber,
-    ...(suggestion.lat != null && suggestion.lng != null ? { lat: suggestion.lat, lng: suggestion.lng } : {}),
-  });
-  return { ...suggestion, label, city, token };
-}
-
-/**
- * Fill cities only where the geocoder left them blank. A named place such as
- * Highland City is not replaced by the mailing city. A failed lookup is not
- * cached, so the next pause can try again.
- */
-async function fillMissingLocalities(
-  suggestions: AddressSuggestion[],
-  fetchImpl: typeof fetch,
-  signal?: AbortSignal,
-): Promise<{ suggestions: AddressSuggestion[]; complete: boolean }> {
-  const missing = [...new Set(suggestions.filter((row) => !row.city && row.zip).map((row) => row.zip as string))];
-  if (!missing.length) return { suggestions, complete: true };
-  let cities: Map<string, string | null>;
-  try {
-    cities = await mailingCitiesForZips(missing, fetchImpl, signal);
-  } catch {
-    return { suggestions, complete: false };
-  }
-  const next = suggestions.map((row) => {
-    if (row.city || !row.zip) return row;
-    const city = cities.get(row.zip);
-    return city ? withMailingCity(row, city) : row;
-  });
-  return { suggestions: next, complete: missing.every((zip) => cities.has(zip)) };
-}
-
 function remember(cache: Map<string, AddressSuggestResponse>, key: string, value: AddressSuggestResponse) {
   if (cache.size > CACHE_LIMIT) {
     const oldest = cache.keys().next().value;
     if (oldest) cache.delete(oldest);
   }
   cache.set(key, value);
+}
+
+function signSuggestion(input: {
+  street: string;
+  city: string | null;
+  zip: string | null;
+  county: string | null;
+  lat?: number;
+  lng?: number;
+}): AddressSuggestion {
+  const stateZip = ["FL", input.zip].filter(Boolean).join(" ");
+  const label = [input.street, input.city, stateZip].filter(Boolean).join(", ");
+  const coords = input.lat != null && input.lng != null ? { lat: input.lat, lng: input.lng } : {};
+  const token = signAddressSelection({
+    label,
+    street: input.street,
+    city: input.city,
+    state: "FL",
+    zip: input.zip,
+    county: input.county,
+    unitType: null,
+    unitNumber: null,
+    ...coords,
+  });
+  return {
+    label,
+    street: input.street,
+    city: input.city,
+    state: "FL",
+    zip: input.zip,
+    county: input.county,
+    unitType: null,
+    unitNumber: null,
+    ...coords,
+    token,
+  };
+}
+
+function censusAgrees(match: CensusMatch, query: string): boolean {
+  const parsed = parseAddressQuery(queryWithoutIncompleteStreetType(query));
+  if (!parsed.number || !parsed.streetName) return false;
+  if (match.number !== canonNumber(parsed.number)) return false;
+  const typedName = collapsedStreetName(parsed.streetName);
+  const kind = matchStreetName(match.name, typedName);
+  if (!kind || (kind === "prefix" && typedName.length < 4)) return false;
+  const wantSuffix = suffixKey(parsed.suffix);
+  if (wantSuffix && match.suffix && wantSuffix !== match.suffix) return false;
+  const wantDir = (parsed.preDirectional || parsed.postDirectional || "").toUpperCase();
+  if (wantDir && match.dir && wantDir !== match.dir) return false;
+  if (parsed.zip && match.zip && parsed.zip !== match.zip) return false;
+  if (parsed.city && match.city && !citiesNear(parsed.city, match.city)) return false;
+  return true;
+}
+
+function sameCensusStreet(row: LocalHit, match: CensusMatch): boolean {
+  return row.name === match.name || matchStreetName(row.name, match.name) === "stem" || matchStreetName(match.name, row.name) === "stem";
+}
+
+function commitRows(rows: LocalHit[], query: string): LocalHit[] {
+  const parsed = parseAddressQuery(query);
+  let chosen = rows.filter((row) => row.nameMatch !== "prefix");
+  const wantSuffix = suffixKey(parsed.suffix);
+  if (wantSuffix) {
+    const suffixed = chosen.filter((row) => !row.suffix || row.suffix === wantSuffix);
+    if (suffixed.length) chosen = suffixed;
+  }
+  const wantDir = (parsed.preDirectional || parsed.postDirectional || "").toUpperCase();
+  if (wantDir && chosen.some((row) => row.dir === wantDir)) {
+    chosen = chosen.filter((row) => row.dir === wantDir);
+  }
+  if (parsed.city) {
+    const inCity = chosen.filter((row) => row.city && citiesNear(parsed.city as string, row.city));
+    if (inCity.length) chosen = inCity;
+    else if (chosen.some((row) => row.city)) chosen = chosen.filter((row) => !row.city);
+  }
+  if (parsed.zip) chosen = chosen.filter((row) => !row.zip || row.zip === parsed.zip);
+  return chosen.slice(0, 1);
+}
+
+function fromCensus(match: CensusMatch): AddressSuggestion {
+  const county = match.city && isPolkCity(match.city) ? "Polk" : null;
+  return signSuggestion({
+    street: match.street,
+    city: match.city,
+    zip: match.zip,
+    county,
+    lat: match.lat,
+    lng: match.lng,
+  });
+}
+
+function fromLocal(row: LocalHit, census: CensusMatch | null): AddressSuggestion {
+  const enrich = census && sameCensusStreet(row, census) ? census : null;
+  const street = enrich && ((!row.suffix && enrich.suffix) || (!row.dir && enrich.dir)) ? enrich.street : row.street;
+  return signSuggestion({
+    street,
+    city: row.city ?? enrich?.city ?? null,
+    zip: row.zip ?? enrich?.zip ?? null,
+    county: "Polk",
+    lat: enrich?.lat,
+    lng: enrich?.lng,
+  });
+}
+
+function nominatimAgrees(suggestion: AddressSuggestion, query: string, commit: boolean): boolean {
+  const parsed = parseAddressQuery(queryWithoutIncompleteStreetType(query));
+  const street = parseAddressQuery(suggestion.street);
+  if (!parsed.number || !parsed.streetName || !street.number || !street.streetName) return false;
+  if (canonNumber(street.number) !== canonNumber(parsed.number)) return false;
+  const typedName = collapsedStreetName(parsed.streetName);
+  const kind = matchStreetName(collapsedStreetName(street.streetName), typedName);
+  if (!kind || (kind === "prefix" && (commit || typedName.length < 4))) return false;
+  const wantSuffix = suffixKey(parsed.suffix);
+  const gotSuffix = suffixKey(street.suffix);
+  if (wantSuffix && gotSuffix && wantSuffix !== gotSuffix) return false;
+  const wantDir = (parsed.preDirectional || parsed.postDirectional || "").toUpperCase();
+  const gotDir = (street.preDirectional || street.postDirectional || "").toUpperCase();
+  if (wantDir && gotDir && wantDir !== gotDir) return false;
+  if (parsed.city && suggestion.city && !citiesNear(parsed.city, suggestion.city)) return false;
+  if (parsed.zip && suggestion.zip && parsed.zip !== suggestion.zip) return false;
+  return true;
+}
+
+function cacheKey(query: string, commit: boolean): string {
+  const normalized = expandAddress(queryWithoutIncompleteStreetType(query)).replace(/\s+/g, " ").toLowerCase();
+  return commit ? `commit\0${normalized}` : normalized;
+}
+
+function censusWorthy(query: string, commit: boolean): boolean {
+  if (commit) return isCompleteTypedAddress(query);
+  const parsed = parseAddressQuery(queryWithoutIncompleteStreetType(query));
+  const name = collapsedStreetName(parsed.streetName ?? "");
+  return name.length >= 4 || !!parsed.suffix || !!parsed.city || !!parsed.zip;
+}
+
+function nominatimWorthy(query: string): boolean {
+  const parsed = parseAddressQuery(queryWithoutIncompleteStreetType(query));
+  const name = (parsed.streetName ?? "").replace(/[^A-Za-z0-9]/g, "");
+  return name.length >= 5 || !!parsed.suffix || !!parsed.city || !!parsed.zip;
+}
+
+let nominatimChain: Promise<void> = Promise.resolve();
+
+function paceNominatim<T>(task: () => Promise<T>, minInterval: number, state: SuggestState): Promise<T> {
+  const run = nominatimChain.then(async () => {
+    const wait = Math.max(0, minInterval - (Date.now() - state.lastAt));
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    state.lastAt = Date.now();
+    return task();
+  });
+  nominatimChain = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+async function fetchNominatim(q: string, fetchImpl: typeof fetch, signal?: AbortSignal): Promise<NominatimHit[] | null> {
+  const timeout = AbortSignal.timeout(NOMINATIM_TIMEOUT_MS);
+  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const url = new URL("https://nominatim.openstreetmap.org/search");
+  url.searchParams.set("format", "jsonv2");
+  url.searchParams.set("addressdetails", "1");
+  url.searchParams.set("countrycodes", "us");
+  url.searchParams.set("layer", "address");
+  url.searchParams.set("limit", String(ADDRESS_SUGGEST_LIMIT));
+  url.searchParams.set("dedupe", "1");
+  url.searchParams.set("viewbox", FLORIDA_VIEWBOX);
+  url.searchParams.set("bounded", "1");
+  url.searchParams.set("q", q);
+  const res = await fetchImpl(url, {
+    signal: combined,
+    headers: {
+      Accept: "application/json",
+      "User-Agent": "PermitRewind/1.0 (+https://permitrewind.com)",
+    },
+  });
+  if (!res.ok) return null;
+  const body = await res.json();
+  return Array.isArray(body) ? body as NominatimHit[] : null;
+}
+
+function attributionFor(usedLocal: boolean, usedCensus: boolean, usedNominatim: boolean): string {
+  if (usedNominatim && !usedLocal && !usedCensus) return ADDRESS_SUGGEST_ATTRIBUTION;
+  const parts: string[] = [];
+  if (usedLocal) parts.push(LOCAL_ADDRESS_ATTRIBUTION);
+  if (usedCensus) parts.push(CENSUS_ADDRESS_ATTRIBUTION);
+  if (usedNominatim) parts.push(ADDRESS_SUGGEST_ATTRIBUTION);
+  return parts.join("; ") || LOCAL_ADDRESS_ATTRIBUTION;
+}
+
+async function runSuggest(
+  query: string,
+  commit: boolean,
+  state: SuggestState,
+  opts: {
+    fetchImpl?: typeof fetch;
+    signal?: AbortSignal;
+    minIntervalMs?: number;
+  },
+): Promise<AddressSuggestResponse> {
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  const minInterval = opts.minIntervalMs ?? 1100;
+  const key = cacheKey(query, commit);
+  let outbound = 0;
+  let upstreamFailed = false;
+
+  const found = searchLocalAddresses(query, ADDRESS_SUGGEST_LIMIT);
+  const local = commit ? commitRows(found, query) : found;
+  const parsed = parseAddressQuery(query);
+  const solid = local.some((row) => row.zip && (!parsed.city || (row.city && citiesNear(parsed.city, row.city))));
+  let census: CensusMatch | null = null;
+  let censusFailed = false;
+  if (!solid && censusWorthy(query, commit) && outbound < 2) {
+    outbound += 1;
+    const outcome = await geocodeCensusAddress(censusAddressLine(query), fetchImpl, opts.signal, CENSUS_TIMEOUT_MS);
+    if (!outcome.ok) censusFailed = true;
+    else if (outcome.match && censusAgrees(outcome.match, query)) census = outcome.match;
+    if (censusFailed) upstreamFailed = true;
+  }
+
+  let suggestions: AddressSuggestion[] = [];
+  let usedLocal = false;
+  let usedCensus = false;
+  if (local.length) {
+    usedLocal = true;
+    suggestions = local.slice(0, commit ? 1 : ADDRESS_SUGGEST_LIMIT).map((row) => fromLocal(row, census));
+    usedCensus = !!census && local.some((row) => sameCensusStreet(row, census) && (!row.zip || !row.city || !row.suffix || !row.dir));
+  } else if (census) {
+    usedCensus = true;
+    suggestions = [fromCensus(census)];
+  }
+
+  let usedNominatim = false;
+  if (!suggestions.length && nominatimWorthy(query) && outbound < 2) {
+    const plan = suggestionQueryPlan(query);
+    const q = plan[0];
+    if (q) {
+      outbound += 1;
+      try {
+        const hits = await paceNominatim(() => fetchNominatim(q, fetchImpl, opts.signal), minInterval, state);
+        if (!hits) {
+          upstreamFailed = true;
+        } else {
+          const parsedHits = hits
+            .map((hit) => suggestionFromNominatim(hit, query))
+            .filter((hit): hit is AddressSuggestion => !!hit);
+          const ranked = rankAddressSuggestions(parsedHits, query).filter((hit) => nominatimAgrees(hit, query, commit));
+          suggestions = ranked.slice(0, commit ? 1 : ADDRESS_SUGGEST_LIMIT);
+          usedNominatim = suggestions.length > 0;
+        }
+      } catch {
+        upstreamFailed = true;
+      }
+    }
+  }
+
+  if (!suggestions.length) {
+    return empty(query, upstreamFailed ? "unavailable" : "empty", attributionFor(false, false, false));
+  }
+  const missingZip = suggestions.some((row) => !row.zip);
+  const result: AddressSuggestResponse = {
+    query,
+    suggestions,
+    attribution: attributionFor(usedLocal, usedCensus, usedNominatim),
+    status: "ok",
+  };
+  if (!(censusFailed && missingZip)) remember(state.cache, key, result);
+  return result;
 }
 
 export async function suggestFloridaAddresses(
@@ -347,109 +520,28 @@ export async function suggestFloridaAddresses(
     state?: SuggestState;
     signal?: AbortSignal;
     minIntervalMs?: number;
+    /** Verify a finished typed address and return at most one signed row. */
+    commit?: boolean;
   },
 ): Promise<AddressSuggestResponse> {
   const query = raw.trim().slice(0, 120);
+  const commit = opts?.commit === true;
   const state = opts?.state ?? shared;
-  // "Circle SE" and "Circle Southeast" are one lookup, so they share a cache entry.
-  const key = expandAddress(query).replace(/\s+/g, " ");
-  if (query.length < ADDRESS_SUGGEST_MIN_CHARS) return empty(query, "empty");
-  // Minting a token needs the dedicated secret. Fail before calling Nominatim.
+  if (!addressSuggestReady(query) || (commit && !isCompleteTypedAddress(query))) return empty(query, "empty");
   requireAddressSelectionSecret();
+  const key = cacheKey(query, commit);
   const cached = state.cache.get(key);
   if (cached) return { ...cached, query };
 
-  const minInterval = opts?.minIntervalMs ?? 1100;
-  const now = Date.now();
-  if (now - state.lastAt < minInterval) return empty(query, "throttled");
-  state.lastAt = now;
-
-  const fetchImpl = opts?.fetchImpl ?? fetch;
-
-  async function fetchHits(q: string): Promise<NominatimHit[] | null> {
-    const url = new URL("https://nominatim.openstreetmap.org/search");
-    url.searchParams.set("format", "jsonv2");
-    url.searchParams.set("addressdetails", "1");
-    url.searchParams.set("countrycodes", "us");
-    url.searchParams.set("layer", "address");
-    url.searchParams.set("limit", String(ADDRESS_SUGGEST_LIMIT));
-    url.searchParams.set("dedupe", "1");
-    // Florida bounding box. bounded keeps other states out; Polk is ranked later, not filtered.
-    url.searchParams.set("viewbox", FLORIDA_VIEWBOX);
-    url.searchParams.set("bounded", "1");
-    url.searchParams.set("q", q);
-    const res = await fetchImpl(url, {
-      signal: opts?.signal,
-      headers: {
-        Accept: "application/json",
-        "User-Agent": "PermitRewind/1.0 (+https://permitrewind.com)",
-      },
-    });
-    if (!res.ok) return null;
-    return (await res.json()) as NominatimHit[];
+  let inflight = flights.get(state);
+  if (!inflight) {
+    inflight = new Map();
+    flights.set(state, inflight);
   }
+  const pending = inflight.get(key);
+  if (pending) return pending.then((result) => ({ ...result, query }));
 
-  const typedCity = intendedCity(query);
-  const seen = new Set<string>();
-  const tagged: { suggestion: AddressSuggestion; broadWeak: boolean }[] = [];
-  let sawStrong = false;
-  let sawCityQualifiedWeak = false;
-  let unavailable = false;
-  const plan = suggestionQueryPlan(query);
-  try {
-    for (let i = 0; i < plan.length; i++) {
-      if (i > 0) {
-        if (minInterval > 0) await new Promise((resolve) => setTimeout(resolve, minInterval));
-        state.lastAt = Date.now();
-      }
-      const body = await fetchHits(plan[i]);
-      if (!body) {
-        unavailable = true;
-        continue;
-      }
-      const broadened = !!typedCity && !queryIncludesCity(plan[i], typedCity);
-      let batchStrong = false;
-      let batchWeak = false;
-      for (const hit of body) {
-        const suggestion = suggestionFromNominatim(hit, query);
-        if (!suggestion) continue;
-        const id = foldAddressCase(suggestion.label);
-        if (seen.has(id)) continue;
-        seen.add(id);
-        const agrees = hitAgrees(hit, typedCity);
-        if (agrees) batchStrong = true;
-        else batchWeak = true;
-        // A city-stripped query can return the same house number on a different
-        // road (1221 Kings Avenue in Jacksonville). Keep looking for the typed city.
-        tagged.push({ suggestion, broadWeak: !agrees && broadened });
-      }
-      if (batchStrong) sawStrong = true;
-      if (!broadened && batchWeak) sawCityQualifiedWeak = true;
-      if (sawStrong || sawCityQualifiedWeak) break;
-      const laterCity = !!typedCity && plan.slice(i + 1).some((item) => queryIncludesCity(item, typedCity));
-      if (tagged.length && !laterCity) break;
-    }
-  } catch {
-    unavailable = true;
-  }
-
-  const pool = (sawStrong ? tagged.filter((row) => !row.broadWeak) : tagged).map((row) => row.suggestion);
-  let ranked = rankAddressSuggestions(pool, query);
-  if (!ranked.length) {
-    const typed = suggestionFromTyped(query);
-    if (typed) ranked = [typed];
-  }
-  if (!ranked.length) return empty(query, unavailable ? "unavailable" : "empty");
-  ranked = ranked.slice(0, ADDRESS_SUGGEST_LIMIT);
-  const filled = await fillMissingLocalities(ranked, fetchImpl, opts?.signal);
-  ranked = filled.suggestions;
-
-  const result: AddressSuggestResponse = {
-    query,
-    suggestions: ranked,
-    attribution: ADDRESS_SUGGEST_ATTRIBUTION,
-    status: "ok",
-  };
-  if (filled.complete) remember(state.cache, key, result);
-  return result;
+  const promise = runSuggest(query, commit, state, opts ?? {}).finally(() => inflight.delete(key));
+  inflight.set(key, promise);
+  return promise;
 }

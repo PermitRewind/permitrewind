@@ -1,15 +1,24 @@
+import { addressSuggestReady, isCompleteTypedAddress } from "./address";
 import { expandAddress, isCompleteStreetTypeToken, isIncompleteStreetTypeToken, sameAddressCase } from "./address-normalize";
 
-/** Search stays disabled in address mode until this text was picked from the list. Letter case, a compass abbreviation, and a street-type abbreviation do not count. */
+/**
+ * Address search is on when a suggestion was picked, or when the visitor typed
+ * a house number, street, and city or ZIP. The server still has to verify that
+ * typed address and sign `sel` before /api/search will run it.
+ */
 export function isAddressSearchEnabled(input: {
   mode: "address" | "parcel" | "permit";
   text: string;
   selected: { label: string; token: string } | null;
+  city?: string | null;
+  zip?: string | null;
 }): boolean {
   const text = input.text.trim();
   if (!text) return false;
   if (input.mode !== "address") return true;
-  return !!input.selected?.token && sameAddressCase(input.selected.label, text);
+  if (input.selected?.token && sameAddressCase(input.selected.label, text)) return true;
+  if (isCompleteTypedAddress(text)) return true;
+  return addressSuggestReady(text) && !!(input.city?.trim() || input.zip?.trim());
 }
 
 export interface ComboState {
