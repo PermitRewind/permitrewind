@@ -252,6 +252,23 @@ export function queryWithoutIncompleteStreetType(raw: string): string {
   return [keptStreet, tail].filter(Boolean).join(" ");
 }
 
+/**
+ * A house number plus at least three characters of the street name.
+ * "35", "3838 W", and "3838 Wh" are still fragments. "6568 Swe" and "2126 NW 34t" are enough to look up.
+ */
+export function addressSuggestReady(raw: string): boolean {
+  const parsed = parseAddressQuery(queryWithoutIncompleteStreetType(raw));
+  if (!parsed.number || !parsed.streetName) return false;
+  return parsed.streetName.replace(/[^A-Za-z0-9]/g, "").length >= 3;
+}
+
+/** Number, street, and a city or ZIP. Enter can search this without a picked suggestion. */
+export function isCompleteTypedAddress(raw: string): boolean {
+  if (!addressSuggestReady(raw)) return false;
+  const parsed = parseAddressQuery(raw);
+  return !!(parsed.city || parsed.zip);
+}
+
 function streetLine(number: string | null, dir: string | null, name: string, suffix: string | null): string {
   const pretty = name.split(/\s+/).filter(Boolean).map((part) => prettyToken(part)).join(" ");
   return [number, dir, pretty, suffix].filter(Boolean).join(" ");

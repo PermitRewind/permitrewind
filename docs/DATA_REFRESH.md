@@ -32,6 +32,12 @@ The committed export's newest record date is **2026-11-09**. The shards were bui
 
 ## After either refresh
 
-Commit `data/pa` or `data/accela`, including `meta.json`. Deploy. The next search that uses Polk sources prints the new date. If a dataset is missing on the server, the search says so in plain language instead of returning an empty county list with no explanation.
+Commit `data/pa` or `data/accela`, including `meta.json`. Rebuild the address typeahead index so autocomplete sees the new streets:
+
+```bash
+npm run build:address-index
+```
+
+That rewrites `data/address-index.json.gz` (about 1.1 MB). Commit it with the shards. Deploy. The next search that uses Polk sources prints the new date. If a dataset is missing on the server, the search says so in plain language instead of returning an empty county list with no explanation.
 
 `npm run build` traces both folders into the `/search` and `/api/search` functions (`outputFileTracingIncludes` in `next.config.ts`). Together the gzipped shards are about 32 MB, under the platform function size limit.

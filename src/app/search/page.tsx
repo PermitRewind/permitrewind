@@ -5,7 +5,7 @@ import ResultsActions from "@/components/ResultsActions";
 import StreetViewPhoto from "@/components/StreetViewPhoto";
 import { getProvider } from "@/lib/providers";
 import { CITY_SUGGESTIONS, COVERAGE_NOTE, DEFAULT_COUNTY, DEFAULT_REGION, PERMIT_CATEGORIES, PERMIT_STATUSES } from "@/lib/jurisdictions";
-import { ADDRESS_SUGGEST_MIN_CHARS } from "@/lib/address-normalize";
+import { addressSuggestReady } from "@/lib/address";
 import { ADDRESS_SELECTION_MESSAGE, ADDRESS_SELECTION_UNAVAILABLE, AddressSelectionConfigError, evaluateAddressSubmission } from "@/lib/address-selection";
 import { Permit, ProviderError, SearchMode, SearchQuery, SearchResult } from "@/lib/types";
 import { shownPermitCity } from "@/lib/address";
@@ -114,7 +114,7 @@ export default async function SearchPage({ searchParams }: { searchParams: Promi
           initialMode={mode}
           initialQ={query.q}
           compact
-          suggestOnMount={addressBlocked && query.q.trim().length >= ADDRESS_SUGGEST_MIN_CHARS}
+          suggestOnMount={addressBlocked && addressSuggestReady(query.q)}
           initialSelection={addressGate?.ok ? { label: query.q.trim(), token: one(sp.sel) } : null}
           initialCity={displayCity ?? ""}
           initialState={query.state || "FL"}

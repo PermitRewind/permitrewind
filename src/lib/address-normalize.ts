@@ -13,7 +13,7 @@ import { CITY_SUGGESTIONS, trailingKnownCity } from "./jurisdictions";
  */
 
 export const ADDRESS_SUGGEST_MIN_CHARS = 3;
-export const ADDRESS_SUGGEST_DEBOUNCE_MS = 350;
+export const ADDRESS_SUGGEST_DEBOUNCE_MS = 550;
 export const ADDRESS_SUGGEST_LIMIT = 10;
 
 /** Short token → full word. Compounds (ne, sw) are listed before single letters. */
